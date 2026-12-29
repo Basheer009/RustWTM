@@ -37,6 +37,12 @@ All notable changes to this project are documented here. The format follows
 - An app that comes back just as its hold time ends waits the whole
   `hold_secs` again before its cores are separated.
 - `?` in a rule's pattern matches one letter for names with `İ` too.
+- **Scheduled tasks on a Windows that is not in English**: a disabled task was
+  shown as enabled, and a tweak that turns tasks off was never shown as
+  applied. Tasks whose name the console cannot write, such as an Arabic one,
+  can be switched on and off, and commands keep their quotes and commas. The
+  list, the tweaks and the security scan now read Task Scheduler itself
+  instead of the output of `schtasks`.
 
 ## [0.46.10] - 2026-12-29
 

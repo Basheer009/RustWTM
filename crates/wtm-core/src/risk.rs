@@ -17,7 +17,7 @@ use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 
 use crate::control::ProcessRef;
 use crate::startup::{self, StartupEntry};
-use crate::{ProcessInfo, Signature, StartType};
+use crate::{ProcessInfo, Signature, StartType, tasks};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -358,31 +358,6 @@ fn push_finding(
     }
 }
 
-fn parse_csv_row(line: &str) -> Vec<String> {
-    let mut cols = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                if in_quotes && chars.peek() == Some(&'"') {
-                    cur.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            ',' if !in_quotes => {
-                cols.push(std::mem::take(&mut cur));
-            }
-            _ => cur.push(c),
-        }
-    }
-    cols.push(cur);
-    cols
-}
-
 fn file_ext_lower(p: &Path) -> String {
     p.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -515,47 +490,29 @@ pub fn scan_risks(processes: &[ProcessInfo]) -> Vec<RiskFinding> {
     }
 
     // 3b. Non-Microsoft scheduled tasks with suspicious or unsigned executables
-    if let Ok(out) = Command::new("schtasks")
-        .args(["/Query", "/FO", "CSV", "/NH", "/V"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        && out.status.success()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let cols = parse_csv_row(line);
-            // TaskName is col 1, Task To Run is col 8 in verbose CSV output.
-            let Some(task_path) = cols.get(1) else {
-                continue;
-            };
-            if task_path.starts_with(r"\Microsoft\") || task_path == "TaskName" {
-                continue;
-            }
-            let Some(cmd) = cols.get(8) else {
-                continue;
-            };
-            let Some(exe) = extract_exe_path(cmd) else {
-                continue;
-            };
-            let sig = cached_sig(&exe);
-            let name = Path::new(&exe)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| task_path.clone());
-            let (level, reason) = assess_process_risk(&name, &exe, Some(&sig));
-            if matches!(level, RiskLevel::Suspicious | RiskLevel::Unsigned) {
-                push_finding(
-                    &mut findings,
-                    &exe,
-                    level,
-                    &name,
-                    &format!("Scheduled task ({task_path}): {reason}"),
-                    &exe,
-                    RiskOrigin::ScheduledTask {
-                        path: task_path.clone(),
-                    },
-                );
-            }
+    for task in tasks::list_tasks().unwrap_or_default() {
+        if task.is_microsoft {
+            continue;
+        }
+        let Some(exe) = extract_exe_path(&task.command) else {
+            continue;
+        };
+        let sig = cached_sig(&exe);
+        let name = Path::new(&exe)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| task.path.clone());
+        let (level, reason) = assess_process_risk(&name, &exe, Some(&sig));
+        if matches!(level, RiskLevel::Suspicious | RiskLevel::Unsigned) {
+            push_finding(
+                &mut findings,
+                &exe,
+                level,
+                &name,
+                &format!("Scheduled task ({}): {reason}", task.path),
+                &exe,
+                RiskOrigin::ScheduledTask { path: task.path },
+            );
         }
     }
 
@@ -815,12 +772,7 @@ pub fn remediate_finding(
                 }
             }
             RiskOrigin::ScheduledTask { path } => {
-                let ok = Command::new("schtasks")
-                    .args(["/Change", "/TN", path, "/Disable"])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if ok {
+                if tasks::set_task_enabled(path, false).is_ok() {
                     actions.push(format!("task '{path}' disabled"));
                 }
             }

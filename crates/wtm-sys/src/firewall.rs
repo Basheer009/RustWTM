@@ -4,20 +4,18 @@
 //! Removing them gives the program its network back. Needs administrator
 //! rights.
 
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_TRUE};
+use windows::Win32::Foundation::VARIANT_TRUE;
 use windows::Win32::NetworkManagement::WindowsFirewall::{
     INetFwPolicy2, INetFwRule, INetFwRules, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL,
     NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT, NET_FW_RULE_DIRECTION, NetFwPolicy2, NetFwRule,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    IDispatch,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDispatch};
 use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface};
 
 use crate::Result;
+use crate::com::ComScope;
 
 /// The rule group, as Windows' firewall settings show it.
 pub const GROUP: &str = "RustWTM";
@@ -100,33 +98,6 @@ pub fn blocked() -> Result<Vec<String>> {
     }
     programs.sort_by_key(|p| p.to_lowercase());
     Ok(programs)
-}
-
-/// Keeps COM initialised on this thread for the scope of one call. Declared
-/// first in each function, so every interface is released before it drops.
-struct ComScope {
-    owned: bool,
-}
-
-impl ComScope {
-    fn enter() -> Self {
-        // SAFETY: balanced by `Drop` when it succeeds. A thread already in a
-        // single-threaded apartment reports RPC_E_CHANGED_MODE and can still
-        // make the calls below, so that is not treated as an error.
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        Self {
-            owned: hr.is_ok() && hr != RPC_E_CHANGED_MODE,
-        }
-    }
-}
-
-impl Drop for ComScope {
-    fn drop(&mut self) {
-        if self.owned {
-            // SAFETY: pairs with the successful CoInitializeEx in `enter`.
-            unsafe { CoUninitialize() };
-        }
-    }
 }
 
 /// The firewall's rule collection.

@@ -5,6 +5,7 @@
 #![cfg(windows)]
 
 pub mod collate;
+mod com;
 pub mod control;
 pub mod cpu;
 pub mod cpu_info;
@@ -53,6 +54,7 @@ pub mod shell;
 pub mod smbios;
 pub mod spawn;
 pub mod system;
+pub mod tasks;
 pub mod threads;
 pub mod token;
 pub mod volumes;
