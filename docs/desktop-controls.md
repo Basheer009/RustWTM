@@ -35,7 +35,10 @@ activity record can still copy its PID after its process exits.
 Startup status switches send the existing startup command directly. The displayed
 state follows the next backend refresh, including failures; the view does not
 pretend that a failed operation succeeded. The selected-entry toolbar remains
-available. Services combine search with All services, Running and Stopped filters.
+available. Store apps show their state without a switch, as only Windows changes
+it: their toolbar and menu open its own Startup settings, and the list follows
+within ten seconds. Services combine search with All services, Running and Stopped
+filters.
 Startup combines name, command-line, account-scope and registration-source search
 with All apps, Enabled and Disabled filters. Ctrl+F focuses search, Escape clears
 its text and Clear filters resets both text and status after an empty result.

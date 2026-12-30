@@ -1282,6 +1282,7 @@ fn source_label(source: wtm_core::startup::StartupSource) -> &'static str {
         S::Run => crate::i18n::tr("Registry"),
         S::Run32 => crate::i18n::tr("Registry (32-bit)"),
         S::Folder => crate::i18n::tr("Startup folder"),
+        S::StoreApp => crate::i18n::tr("Store app"),
     }
 }
 
@@ -1363,6 +1364,15 @@ fn startup_usage(
     Some(path.and_then(|p| measured.get(&p).copied()))
 }
 
+/// A startup entry's publisher, empty while unknown: a Store app's package
+/// names it, for others it is read from the program.
+fn startup_publisher<'a>(data: &'a Data, e: &'a wtm_core::startup::StartupEntry) -> &'a str {
+    e.publisher
+        .as_deref()
+        .or_else(|| data.startup_publishers.get(&e.command)?.as_deref())
+        .unwrap_or("")
+}
+
 fn impact_label(impact: wtm_core::startup_impact::Impact) -> &'static str {
     use wtm_core::startup_impact::Impact;
     crate::i18n::tr(match impact {
@@ -1379,7 +1389,16 @@ fn startup_scope_label(scope: wtm_core::startup::StartupScope) -> &'static str {
     })
 }
 
-/// Startup programs. Returns a command when the user toggles the selected entry.
+/// Opens Windows' own page for startup apps, where Store apps are switched.
+fn windows_startup_settings() -> UiCommand {
+    UiCommand::Run {
+        line: wtm_core::startup::WINDOWS_SETTINGS.into(),
+        elevated: false,
+    }
+}
+
+/// Startup programs. Returns a command when the user toggles the selected
+/// entry, or asks for Windows' page to do that.
 pub fn startup(
     ui: &mut Ui,
     data: &Data,
@@ -1422,30 +1441,22 @@ pub fn startup(
                     || marks.note_matches(&startup_key(entry), &query)
                     || entry.name.to_lowercase().contains(&query)
                     || entry.command.to_lowercase().contains(&query)
-                    || data
-                        .startup_publishers
-                        .get(&entry.command)
-                        .and_then(Option::as_deref)
-                        .is_some_and(|p| p.to_lowercase().contains(&query))
+                    || startup_publisher(data, entry)
+                        .to_lowercase()
+                        .contains(&query)
                     || startup_scope_label(entry.scope)
                         .to_lowercase()
                         .contains(&query)
                     || source_label(entry.source).to_lowercase().contains(&query))
         })
         .collect();
-    let publisher = |e: &wtm_core::startup::StartupEntry| -> &str {
-        data.startup_publishers
-            .get(&e.command)
-            .and_then(Option::as_deref)
-            .unwrap_or("")
-    };
     let mut sort = Sort::load(ui, "startup", Sort::new(0, false));
     sort.apply(&mut rows, |a, b, col| match col {
         0 => text(&a.name, &b.name),
         1 => a.enabled.cmp(&b.enabled),
         2 => text(startup_scope_label(a.scope), startup_scope_label(b.scope)),
         3 => text(source_label(a.source), source_label(b.source)),
-        4 => text(publisher(a), publisher(b)),
+        4 => text(startup_publisher(data, a), startup_publisher(data, b)),
         // Unknown, not measured, then low to high.
         5 => {
             let rank =
@@ -1467,6 +1478,15 @@ pub fn startup(
         ui.horizontal_wrapped(|ui| {
             // Re-resolve the selection so the button reflects the current state.
             ui.strong(&entry.name);
+            if !entry.source.can_switch() {
+                if ui
+                    .button(crate::i18n::tr("Windows Startup settings"))
+                    .clicked()
+                {
+                    command = Some(windows_startup_settings());
+                }
+                return;
+            }
             let (label, enable) = if entry.enabled {
                 (crate::i18n::tr("Disable"), false)
             } else {
@@ -1579,6 +1599,17 @@ pub fn startup(
                     });
                     row.col(|ui| {
                         crate::theme::table_cell(ui, |ui| {
+                            if !e.source.can_switch() {
+                                ui.weak(crate::i18n::tr(if e.enabled {
+                                    "Enabled"
+                                } else {
+                                    "Disabled"
+                                }))
+                                .on_hover_text(crate::i18n::tr(
+                                    "Store apps are turned on and off in Windows' own settings.",
+                                ));
+                                return;
+                            }
                             let mut enabled = e.enabled;
                             let label = format!(
                                 "{}: {}",
@@ -1612,7 +1643,7 @@ pub fn startup(
                     });
                     row.col(|ui| {
                         crate::theme::table_cell(ui, |ui| {
-                            let name = publisher(e);
+                            let name = startup_publisher(data, e);
                             if name.is_empty() {
                                 ui.weak("—");
                             } else {
@@ -1677,7 +1708,11 @@ pub fn startup(
                             if action(ui, crate::i18n::tr("Copy command line")) {
                                 ui.ctx().copy_text(e.command.clone());
                             }
-                            if action(
+                            if !e.source.can_switch() {
+                                if action(ui, crate::i18n::tr("Windows Startup settings")) {
+                                    command = Some(windows_startup_settings());
+                                }
+                            } else if action(
                                 ui,
                                 crate::i18n::tr(if e.enabled { "Disable" } else { "Enable" }),
                             ) {

@@ -157,7 +157,7 @@ fn without_cdata(text: &str) -> String {
 }
 
 /// XML's predefined entities.
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&lt;", "<")

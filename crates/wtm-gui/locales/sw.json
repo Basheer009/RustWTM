@@ -2441,5 +2441,8 @@
   "CPU power and clocks and motherboard sensors need it too. After installing it, restart Windows or the RustWTM service.": "Nishati na kasi za CPU pamoja na vihisi vya ubao mama vinakihitaji pia. Baada ya kukisakinisha, washa upya Windows au huduma ya RustWTM.",
   "Get PawnIO": "Pata PawnIO",
   "Copy install command": "Nakili amri ya kusakinisha",
-  "Some saved settings could not be read and were reset.": "Baadhi ya mipangilio iliyohifadhiwa haikuweza kusomwa na imewekwa upya."
+  "Some saved settings could not be read and were reset.": "Baadhi ya mipangilio iliyohifadhiwa haikuweza kusomwa na imewekwa upya.",
+  "Store app": "Programu ya Store",
+  "Windows Startup settings": "Mipangilio ya kuanza ya Windows",
+  "Store apps are turned on and off in Windows' own settings.": "Programu za Store huwashwa na kuzimwa katika mipangilio ya Windows yenyewe."
 }

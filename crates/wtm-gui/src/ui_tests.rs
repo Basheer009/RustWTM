@@ -559,6 +559,7 @@ pub fn data() -> Data {
             scope: StartupScope::CurrentUser,
             source: StartupSource::Run,
             enabled: true,
+            publisher: None,
         }]),
         app_history: Some(Ok((
             vec![AppStats {
@@ -1905,6 +1906,78 @@ fn services_and_startup_views_select_and_toggle() {
         h.query_all_by_label("Updater").next().is_some(),
         "found by publisher"
     );
+}
+
+#[test]
+fn store_apps_are_listed_but_switched_in_windows_settings() {
+    let mut d = data();
+    d.startup = Some(vec![StartupEntry {
+        name: "Example Chat".into(),
+        command: r"C:\Program Files\WindowsApps\Example\chat.exe".into(),
+        scope: StartupScope::CurrentUser,
+        source: StartupSource::StoreApp,
+        enabled: true,
+        publisher: Some("Example Software Ltd.".into()),
+    }]);
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1200.0, 700.0])
+        .build_ui_state(
+            |ui, st: &mut PickState| match views::startup(
+                ui,
+                &st.data,
+                &mut st.startup,
+                &mut st.startup_filter,
+            ) {
+                Some(UiCommand::Run { line, elevated }) => {
+                    st.commands.push(format!("{line} {elevated}"));
+                }
+                Some(_) => st.commands.push("other".into()),
+                None => {}
+            },
+            PickState {
+                data: d,
+                filter: String::new(),
+                service: None,
+                startup: None,
+                startup_filter: String::new(),
+                commands: Vec::new(),
+            },
+        );
+    h.run();
+    assert!(h.query_by_label("Store app").is_some());
+    // The package names its publisher; nothing was read from the file.
+    assert!(h.query_by_label("Example Software Ltd.").is_some());
+    // No switch: it could not keep its promise.
+    assert!(h.query_by_label("Example Chat: Enabled").is_none());
+
+    // The menu and the toolbar offer Windows' page instead.
+    h.get_by_label("Example Chat").click_secondary();
+    h.run();
+    assert!(h.query_by_label("Disable").is_none());
+    h.get_by_label("Windows Startup settings").click();
+    h.run();
+    h.get_by_label("Example Chat").click();
+    h.run();
+    assert!(h.query_by_label("Disable").is_none());
+    h.get_by_label("Windows Startup settings").click();
+    h.run();
+    let opened = "ms-settings:startupapps false";
+    assert_eq!(h.state().commands, [opened, opened]);
+
+    for (query, found) in [
+        ("example soft", true),
+        ("store app", true),
+        ("registry", false),
+    ] {
+        h.state_mut().startup_filter = query.into();
+        h.run();
+        assert_eq!(
+            h.query_by_label("Example Software Ltd.").is_some(),
+            found,
+            "{query}"
+        );
+    }
 }
 
 #[test]

@@ -2441,5 +2441,8 @@
   "CPU power and clocks and motherboard sensors need it too. After installing it, restart Windows or the RustWTM service.": "Kailangan din ito ng power at clock ng CPU at ng mga sensor ng motherboard. Pagkatapos i-install, i-restart ang Windows o ang serbisyo ng RustWTM.",
   "Get PawnIO": "Kunin ang PawnIO",
   "Copy install command": "Kopyahin ang command sa pag-install",
-  "Some saved settings could not be read and were reset.": "Hindi mabasa ang ilang naka-save na setting kaya na-reset ang mga ito."
+  "Some saved settings could not be read and were reset.": "Hindi mabasa ang ilang naka-save na setting kaya na-reset ang mga ito.",
+  "Store app": "Store app",
+  "Windows Startup settings": "Mga setting ng Windows Startup",
+  "Store apps are turned on and off in Windows' own settings.": "Ino-on at ino-off ang mga Store app sa sariling mga setting ng Windows."
 }

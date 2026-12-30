@@ -2441,5 +2441,8 @@
   "CPU power and clocks and motherboard sensors need it too. After installing it, restart Windows or the RustWTM service.": "Він також потрібен для потужності й частот ЦП та датчиків материнської плати. Після встановлення перезапустіть Windows або службу RustWTM.",
   "Get PawnIO": "Завантажити PawnIO",
   "Copy install command": "Копіювати команду встановлення",
-  "Some saved settings could not be read and were reset.": "Деякі збережені налаштування не вдалося прочитати, їх скинуто."
+  "Some saved settings could not be read and were reset.": "Деякі збережені налаштування не вдалося прочитати, їх скинуто.",
+  "Store app": "Програма з Store",
+  "Windows Startup settings": "Параметри автозавантаження Windows",
+  "Store apps are turned on and off in Windows' own settings.": "Програми з Store вмикаються й вимикаються в параметрах самої Windows."
 }

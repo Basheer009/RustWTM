@@ -2441,5 +2441,8 @@
   "CPU power and clocks and motherboard sensors need it too. After installing it, restart Windows or the RustWTM service.": "Serve anche per potenza e frequenze della CPU e per i sensori della scheda madre. Dopo l'installazione, riavvia Windows o il servizio RustWTM.",
   "Get PawnIO": "Ottieni PawnIO",
   "Copy install command": "Copia comando di installazione",
-  "Some saved settings could not be read and were reset.": "Alcune impostazioni salvate non erano leggibili e sono state ripristinate."
+  "Some saved settings could not be read and were reset.": "Alcune impostazioni salvate non erano leggibili e sono state ripristinate.",
+  "Store app": "App dello Store",
+  "Windows Startup settings": "Impostazioni di avvio di Windows",
+  "Store apps are turned on and off in Windows' own settings.": "Le app dello Store si attivano e disattivano nelle impostazioni di Windows."
 }

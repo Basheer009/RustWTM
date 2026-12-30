@@ -459,8 +459,12 @@ pub fn scan_risks(processes: &[ProcessInfo]) -> Vec<RiskFinding> {
         }
     }
 
-    // 2. Startup entries
-    for entry in startup::list_startup().into_iter().filter(|e| e.enabled) {
+    // 2. Startup entries. Not Store apps: fixing a finding turns its entry
+    // off, which only Windows can do for those.
+    for entry in startup::list_startup()
+        .into_iter()
+        .filter(|e| e.enabled && e.source != startup::StartupSource::StoreApp)
+    {
         let Some(exe) = extract_exe_path(&entry.command) else {
             continue;
         };

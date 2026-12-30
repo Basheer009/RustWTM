@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Store apps under Startup**: apps from the Microsoft Store that start when
+  you sign in are listed with the others, with the source "Store app". Windows
+  turns them on and off itself, so a button there opens its own Startup
+  settings.
+
 ### Fixed
 
 - **Scheduled tasks on a Windows that is not in English**: a disabled task was
