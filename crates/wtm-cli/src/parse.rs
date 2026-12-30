@@ -44,16 +44,24 @@ pub fn size(s: &str) -> Result<u64, String> {
 /// Parses `20` or `20%`; must be in (0, 100].
 pub fn percent(s: &str) -> Result<f32, String> {
     let s = s.trim();
-    let v: f32 = s
-        .strip_suffix('%')
-        .unwrap_or(s)
+    let number = s.strip_suffix('%').unwrap_or(s);
+    let v: f32 = number
         .parse()
         .map_err(|_| format!("invalid percentage: {s}"))?;
-    if v > 0.0 && v <= 100.0 {
-        Ok(v)
-    } else {
-        Err("percentage must be greater than 0 and at most 100".into())
+    const RANGE: &str = "percentage must be greater than 0 and at most 100";
+    if !(v > 0.0 && v <= 100.0) {
+        return Err(RANGE.into());
     }
+    if v == 100.0 {
+        // Values rounding to 100 start with 9 just below it, or 1 at and
+        // above it. Only an exact 100 has no further nonzero digits after 1.
+        let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
+        let mut nonzero = mantissa.bytes().filter(|b| matches!(b, b'1'..=b'9'));
+        if nonzero.next() == Some(b'1') && nonzero.next().is_some() {
+            return Err(RANGE.into());
+        }
+    }
+    Ok(v)
 }
 
 /// Parses `0-3,6` or a hex mask like `0x4F`.
@@ -170,6 +178,10 @@ mod tests {
         assert_eq!(percent("12.5%"), Ok(12.5));
         assert!(percent("0").is_err());
         assert!(percent("101").is_err());
+        assert!(percent("100.000001%").is_err());
+        assert!(percent("1.00000000000000000001e2").is_err());
+        assert_eq!(percent("99.999999%"), Ok(100.0));
+        assert_eq!(percent("+001.00e2"), Ok(100.0));
     }
 
     #[test]

@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   can be switched on and off, and commands keep their quotes and commas. The
   list, the tweaks and the security scan now read Task Scheduler itself
   instead of the output of `schtasks`.
+- The security scan checks every program a scheduled task starts, not only the
+  first one.
+- The script of a Node process is named correctly when an option before it is
+  written with underscores, such as `--redirect_warnings`.
+- The command line refuses percentages just above 100, such as `100.000001`.
 
 ## [0.47.0] - 2026-12-30
 

@@ -86,7 +86,7 @@ impl Kind {
             name => {
                 let version = name.strip_prefix("python")?;
                 let version = version.strip_prefix('w').unwrap_or(version);
-                let version = version.strip_suffix('t').unwrap_or(version);
+                let version = version.strip_suffix('t').filter(|v| !v.is_empty()).unwrap_or(version);
                 if !version.is_empty()
                     && !version
                         .split('.')
@@ -116,6 +116,10 @@ impl Kind {
     /// option that only takes one after `=` must not be here: its script would
     /// be skipped and the script's first argument shown.
     fn takes_value(self, arg: &str) -> bool {
+        // Node accepts underscores in place of dashes in long option names.
+        if self == Self::Node && arg.starts_with("--") && arg.contains('_') {
+            return self.takes_value(&arg.replace('_', "-"));
+        }
         match self {
             Self::Python => arg == "--check-hash-based-pycs",
             Self::Node => matches!(
@@ -161,6 +165,10 @@ impl Kind {
                     | "--trace-event-categories"
                     | "--trace-event-file-pattern"
                     | "--test-concurrency"
+                    | "--test-global-setup"
+                    | "--experimental-test-tag-filter"
+                    | "--config-file"
+                    | "--experimental-config-file"
                     | "--test-coverage-include"
                     | "--test-coverage-exclude"
                     | "--test-name-pattern"
@@ -234,8 +242,6 @@ impl Kind {
                     | "--illegal-final-field-mutation"
                     | "--sun-misc-unsafe-memory-access"
                     | "--finalization"
-                    | "--describe-module"
-                    | "-d"
                     | "--source"
             ),
             Self::DotNet => matches!(
@@ -261,7 +267,7 @@ pub fn running(exe: &str, command_line: &str) -> Option<String> {
     let args = &args[after_image(exe, &args)..];
     match kind {
         Kind::Python => python(args),
-        Kind::PowerShell => powershell(args),
+        Kind::PowerShell => powershell(args, stem(exe).eq_ignore_ascii_case("pwsh")),
         Kind::Java => java(args),
         Kind::Node | Kind::Bun | Kind::Deno | Kind::DotNet | Kind::ScriptHost => {
             first_script(kind, args)
@@ -298,6 +304,9 @@ fn python(args: &[String]) -> Option<String> {
             return script(Kind::Python, args.next()?);
         }
         if letters.starts_with('-') {
+            if matches!(arg.as_str(), "--version" | "--help" | "--help-env" | "--help-xoptions" | "--help-all") {
+                return None;
+            }
             if Kind::Python.takes_value(arg) {
                 args.next();
             }
@@ -306,7 +315,8 @@ fn python(args: &[String]) -> Option<String> {
         for (at, letter) in letters.char_indices() {
             let rest = &letters[at + letter.len_utf8()..];
             match letter {
-                'c' => return None,
+                'c' | 'h' | '?' => return None,
+                'V' if !rest.starts_with(':') => return None,
                 'm' => {
                     let module = if rest.is_empty() { args.next()? } else { rest };
                     return identifier(module).and_then(label);
@@ -338,6 +348,9 @@ fn java(args: &[String]) -> Option<String> {
             };
             let module = value.split('/').next()?;
             return identifier(module).and_then(label);
+        } else if matches!(arg.as_str(), "-version" | "--version" | "-help" | "-h" | "-?" | "--help" | "--help-extra" | "-X" | "--list-modules" | "--validate-modules" | "--describe-module" | "-d")
+            || arg.starts_with("--describe-module=") {
+            return None;
         } else if Kind::Java.takes_value(arg) {
             args.next();
         } else if arg.starts_with('@') {
@@ -352,7 +365,7 @@ fn java(args: &[String]) -> Option<String> {
 }
 
 /// PowerShell takes any unambiguous start of an option's name.
-fn powershell(args: &[String]) -> Option<String> {
+fn powershell(args: &[String], file_by_default: bool) -> Option<String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let Some(option) = arg
@@ -360,7 +373,7 @@ fn powershell(args: &[String]) -> Option<String> {
             .or_else(|| arg.strip_prefix(['-', '/']))
         else {
             // Windows PowerShell takes it as a command, which may have arguments.
-            return (!arg.contains(char::is_whitespace))
+            return (file_by_default || !arg.contains(char::is_whitespace))
                 .then(|| script(Kind::PowerShell, arg))
                 .flatten();
         };
@@ -416,8 +429,9 @@ fn first_script(kind: Kind, args: &[String]) -> Option<String> {
         args.next_if(|a| *a == "exec");
     }
     while let Some(arg) = args.next() {
-        if kind == Kind::Node && arg == "-" {
-            // Node reads its script from stdin. Everything after it is an argument.
+        if kind == Kind::Node && (matches!(arg.as_str(), "-" | "--run" | "-v" | "--version" | "-h" | "--help")
+            || arg.starts_with("--run=")) {
+            // Stdin, package tasks and informational modes have no script operand.
             return None;
         } else if kind.takes_value(arg) {
             args.next();
@@ -832,6 +846,7 @@ mod tests {
         for (exe, arguments, expected) in [
             ("node.exe", "--title secret.js tool.js", "tool"),
             ("node.exe", "--title=secret.js tool.js", "tool"),
+            ("node.exe", "--redirect_warnings sample.js tool.js", "tool"),
             ("bun.exe", "--title secret.js tool.js", "tool"),
             // These take no value here, so the script comes right after them.
             ("node.exe", "-c tool.js secret.js", "tool"),
