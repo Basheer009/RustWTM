@@ -167,20 +167,25 @@ pub fn set_preset(text: &str, preset: Preset) -> Result<String, String> {
         .or_insert_with(toml_edit::table)
         .as_table_like_mut()
         .ok_or("`governor` must be a table")?;
-    table.insert("enabled", toml_edit::value(g.enabled));
+    let mut set = |key: &str, mut value: toml_edit::Value| {
+        if let Some(old) = table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        } else {
+            table.insert(key, toml_edit::value(value));
+        }
+    };
+    set("enabled", g.enabled.into());
     if preset != Preset::Off {
-        table.insert(
-            "high_cpu_percent",
-            toml_edit::value(f64::from(g.high_cpu_percent)),
-        );
-        table.insert("sustain_secs", toml_edit::value(g.sustain_secs as i64));
-        table.insert(
+        set("high_cpu_percent", f64::from(g.high_cpu_percent).into());
+        set("sustain_secs", (g.sustain_secs as i64).into());
+        set(
             "recover_cpu_percent",
-            toml_edit::value(f64::from(g.recover_cpu_percent)),
+            f64::from(g.recover_cpu_percent).into(),
         );
-        table.insert("max_offenders", toml_edit::value(g.max_offenders as i64));
+        set("max_offenders", (g.max_offenders as i64).into());
         let ladder: toml_edit::Array = g.ladder.iter().map(ladder_item).collect();
-        table.insert("ladder", toml_edit::value(ladder));
+        set("ladder", ladder.into());
     }
     Ok(doc.to_string())
 }
@@ -189,6 +194,20 @@ pub fn set_preset(text: &str, preset: Preset) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::{Config, DEFAULT_CONFIG_TOML};
+
+    #[test]
+    fn preset_keeps_inline_comments() {
+        let text = "[governor]\nenabled = true # my note\nhigh_cpu_percent = 90.0 # threshold\n";
+        let out = set_preset(text, Preset::Strict).unwrap();
+        assert_eq!(
+            Config::from_toml(&out).unwrap().governor.high_cpu_percent,
+            80.
+        );
+        assert_eq!(
+            (out.contains("# my note"), out.contains("# threshold")),
+            (true, true)
+        );
+    }
 
     #[test]
     fn presets_round_trip_through_the_config_text() {

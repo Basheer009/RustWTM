@@ -266,7 +266,15 @@ pub fn end_blocked(pid: u32, process_name: &str) -> Option<String> {
 pub fn parse_port(text: &str) -> Option<u16> {
     let text = text.trim();
     let digits = if let Some(rest) = text.strip_prefix('[') {
-        rest.split_once("]:")?.1.trim()
+        let (host, port) = rest.split_once("]:")?;
+        let address = if let Some((ip, scope)) = host.split_once('%') {
+            scope.parse::<u32>().ok()?;
+            ip
+        } else {
+            host
+        };
+        address.parse::<std::net::Ipv6Addr>().ok()?;
+        port.trim()
     } else {
         match text.split_once(':') {
             Some((_, after)) if !after.contains(':') => after.trim(),
@@ -274,6 +282,9 @@ pub fn parse_port(text: &str) -> Option<u16> {
             None => text,
         }
     };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     digits.parse::<u16>().ok().filter(|p| *p != 0)
 }
 
@@ -281,6 +292,18 @@ pub fn parse_port(text: &str) -> Option<u16> {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    #[test]
+    fn port_numbers_are_unsigned_decimal_digits() {
+        assert_eq!(parse_port(":80"), Some(80));
+        assert_eq!(parse_port("localhost:+80"), None);
+    }
+
+    #[test]
+    fn bracketed_port_requires_an_ipv6_address() {
+        assert_eq!(parse_port("[::1]:8080"), Some(8080));
+        assert_eq!(parse_port("[]:8080"), None);
+    }
 
     fn tcp(local: &str, state: TcpState, pid: u32) -> Connection {
         Connection {

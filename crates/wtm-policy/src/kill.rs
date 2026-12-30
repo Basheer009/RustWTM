@@ -316,7 +316,7 @@ impl KillWatch {
     }
 }
 
-fn entry_table(e: &KillEntry) -> toml_edit::Table {
+fn entry_table(e: &KillEntry) -> Result<toml_edit::Table, String> {
     let mut t = toml_edit::Table::new();
     t.insert("name", toml_edit::value(e.name.clone()));
     if let Some(c) = &e.cmdline {
@@ -324,13 +324,15 @@ fn entry_table(e: &KillEntry) -> toml_edit::Table {
     }
     if let Some(c) = e.cpu_above {
         t.insert("cpu_above", toml_edit::value(f64::from(c)));
-        t.insert("for_secs", toml_edit::value(e.for_secs as i64));
+        let wait =
+            i64::try_from(e.for_secs).map_err(|_| "for_secs exceeds the TOML integer range")?;
+        t.insert("for_secs", toml_edit::value(wait));
     }
     if let Some(s) = e.system_cpu_above {
         t.insert("system_cpu_above", toml_edit::value(f64::from(s)));
     }
     t.insert("tree", toml_edit::value(e.tree));
-    t
+    Ok(t)
 }
 
 /// Adds `entry` to the kill list, or replaces the entry at `index`.
@@ -346,9 +348,9 @@ pub fn set_kill_entry(
         .or_insert_with(|| toml_edit::Item::ArrayOfTables(Default::default()))
         .as_array_of_tables_mut()
         .ok_or("`kill` must be an array of tables ([[kill]])")?;
-    match index.and_then(|i| list.get_mut(i)) {
-        Some(t) => *t = entry_table(entry),
-        None => list.push(entry_table(entry)),
+    match index {
+        Some(i) => *list.get_mut(i).ok_or("kill entry no longer exists")? = entry_table(entry)?,
+        None => list.push(entry_table(entry)?),
     }
     Ok(doc.to_string())
 }
@@ -375,6 +377,22 @@ pub fn remove_kill_entry(text: &str, index: usize) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_must_fit_the_toml_integer_range() {
+        let mut e = vitest(Some(20.));
+        assert!(set_kill_entry("", &e, None).is_ok());
+        e.for_secs = i64::MAX as u64 + 1;
+        assert!(set_kill_entry("", &e, None).is_err());
+    }
+
+    #[test]
+    fn stale_edit_does_not_append_a_new_entry() {
+        let e = vitest(Some(20.));
+        let text = set_kill_entry("", &e, None).unwrap();
+        assert!(set_kill_entry(&text, &e, Some(0)).is_ok());
+        assert!(set_kill_entry(&text, &e, Some(1)).is_err());
+    }
 
     #[test]
     fn removing_from_an_inline_list_is_refused_not_ignored() {

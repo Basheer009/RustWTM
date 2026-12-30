@@ -116,20 +116,28 @@ fn render(
     rows: usize,
 ) -> io::Result<()> {
     queue!(out, cursor::MoveTo(0, 0))?;
-    line(out, &table::summary(&snap.system), width)?;
-    line(out, &table::io_summary(&snap.system), width)?;
     let net = snap.net_traced;
-    line(
-        out,
-        &format!(
-            "Sort: {sort:?}   [c]pu [m]emory [d]isk [p]id [n]ame   [q]uit{}",
-            table::network_note(net)
-        ),
-        width,
-    )?;
-    queue!(out, SetAttribute(Attribute::Reverse))?;
-    line(out, &format!("{:<width$}", table::header(net)), width)?;
-    queue!(out, SetAttribute(Attribute::Reset))?;
+    if rows >= 1 {
+        line(out, &table::summary(&snap.system), width)?;
+    }
+    if rows >= 2 {
+        line(out, &table::io_summary(&snap.system), width)?;
+    }
+    if rows >= 3 {
+        line(
+            out,
+            &format!(
+                "Sort: {sort:?}   [c]pu [m]emory [d]isk [p]id [n]ame   [q]uit{}",
+                table::network_note(net)
+            ),
+            width,
+        )?;
+    }
+    if rows >= 4 {
+        queue!(out, SetAttribute(Attribute::Reverse))?;
+        line(out, &format!("{:<width$}", table::header(net)), width)?;
+        queue!(out, SetAttribute(Attribute::Reset))?;
+    }
 
     let body_rows = rows.saturating_sub(4);
     for p in snap.processes.iter().take(body_rows) {
@@ -156,6 +164,25 @@ mod tests {
     use wtm_core::Sampler;
 
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn small_frames_do_not_scroll_past_the_terminal() {
+        let height = |n| {
+            let s = Snapshot {
+                interval: None,
+                system: Default::default(),
+                processes: Vec::new(),
+                net_traced: false,
+                taken_at_ms: 0,
+            };
+            let mut out = vec![];
+            render(&mut out, &s, SortKey::Cpu, 80, n).unwrap();
+            String::from_utf8(out).unwrap().matches("\x1b[1E").count()
+        };
+        for n in 0..=4 {
+            assert_eq!(height(n), n);
+        }
+    }
 
     fn key(c: char) -> Event {
         Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))

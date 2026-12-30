@@ -85,10 +85,16 @@ impl Kind {
             // python, pythonw, python3, python3.12 ...
             name => {
                 let version = name.strip_prefix("python")?;
-                version
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'w' | 't'))
-                    .then_some(Self::Python)?
+                let version = version.strip_prefix('w').unwrap_or(version);
+                let version = version.strip_suffix('t').unwrap_or(version);
+                if !version.is_empty()
+                    && !version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+                {
+                    return None;
+                }
+                Self::Python
             }
         })
     }
@@ -155,6 +161,8 @@ impl Kind {
                     | "--trace-event-categories"
                     | "--trace-event-file-pattern"
                     | "--test-concurrency"
+                    | "--test-coverage-include"
+                    | "--test-coverage-exclude"
                     | "--test-name-pattern"
                     | "--test-skip-pattern"
                     | "--test-reporter"
@@ -323,8 +331,12 @@ fn java(args: &[String]) -> Option<String> {
     while let Some(arg) = args.next() {
         if arg == "-jar" {
             return script(Kind::Java, args.next()?);
-        } else if arg == "-m" || arg == "--module" {
-            let module = args.next()?.split('/').next()?;
+        } else if arg == "-m" || arg == "--module" || arg.starts_with("--module=") {
+            let value = match arg.strip_prefix("--module=") {
+                Some(value) => value,
+                None => args.next()?,
+            };
+            let module = value.split('/').next()?;
             return identifier(module).and_then(label);
         } else if Kind::Java.takes_value(arg) {
             args.next();
@@ -343,7 +355,10 @@ fn java(args: &[String]) -> Option<String> {
 fn powershell(args: &[String]) -> Option<String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let Some(option) = arg.strip_prefix(['-', '/']) else {
+        let Some(option) = arg
+            .strip_prefix("--")
+            .or_else(|| arg.strip_prefix(['-', '/']))
+        else {
             // Windows PowerShell takes it as a command, which may have arguments.
             return (!arg.contains(char::is_whitespace))
                 .then(|| script(Kind::PowerShell, arg))
@@ -476,9 +491,11 @@ fn names_a_project(folder: &str) -> bool {
 
 /// .NET's output folders: `net8.0`, `net10.0-windows` ...
 fn is_target_framework(folder: &str) -> bool {
-    folder
-        .strip_prefix("net")
-        .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.'))
+    folder.split_at_checked(3).is_some_and(|(prefix, v)| {
+        prefix.eq_ignore_ascii_case("net")
+            && v.starts_with(|c: char| c.is_ascii_digit())
+            && v.contains('.')
+    })
 }
 
 /// A package cache's folder, named by a hash.
@@ -575,6 +592,65 @@ fn split(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framework_folders_ignore_windows_casing() {
+        check(
+            "dotnet.exe",
+            "C:/Shop/bin/NET8.0/app.dll",
+            Some("Shop (app)"),
+        );
+        check(
+            "dotnet.exe",
+            "C:/Shop/bin/Net9.0-windows/app.dll",
+            Some("Shop (app)"),
+        );
+        check("dotnet.exe", "C:/Shop/bin/NET8.0/tool.dll", Some("tool"));
+    }
+
+    #[test]
+    fn python_lookalikes_are_not_interpreters() {
+        check("pythonwww.exe", "tool.py", None);
+        check("pythonwww.exe", "arg.py", None);
+        check("pythonwww.exe", "main.exe", None);
+    }
+
+    #[test]
+    fn node_coverage_filters_are_not_script_names() {
+        check(
+            "node.exe",
+            "--test-coverage-include pattern.js tool.js",
+            Some("tool"),
+        );
+        check(
+            "node.exe",
+            "--test-coverage-exclude pattern.js tool.js",
+            Some("tool"),
+        );
+        check(
+            "node.exe",
+            "--test-coverage-include pattern.js -e sample.js",
+            None,
+        );
+    }
+
+    #[test]
+    fn java_equals_module_does_not_consume_the_program_argument() {
+        check(
+            "java.exe",
+            "--module=demo.app/Main sample",
+            Some("demo.app"),
+        );
+        check("java.exe", "--module=demo.app", Some("demo.app"));
+        check("java.exe", "--module= sample", None);
+    }
+
+    #[test]
+    fn double_dash_powershell_commands_hide_inline_code() {
+        check("pwsh.exe", "--command sample.ps1", None);
+        check("pwsh.exe", "--file tool.ps1", Some("tool"));
+        check("pwsh.exe", "--CommandWithArgs sample.ps1", None);
+    }
 
     #[track_caller]
     fn check(exe: &str, arguments: &str, expected: Option<&str>) {

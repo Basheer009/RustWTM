@@ -137,7 +137,10 @@ pub fn summarize(app: &str, rows: &[MinuteRow], logical_cpus: u32) -> Option<App
 
     // Linear regression of memory against time (hours).
     let t0 = rows[0].minute;
-    let xs: Vec<f64> = rows.iter().map(|r| (r.minute - t0) as f64 / 60.0).collect();
+    let xs: Vec<f64> = rows
+        .iter()
+        .map(|r| r.minute.abs_diff(t0) as f64 / 60.0)
+        .collect();
     let ys: Vec<f64> = rows.iter().map(|r| r.mem_avg as f64).collect();
     let (slope, fit) = trend(&xs, &ys);
     let handles: Vec<f64> = rows.iter().map(|r| f64::from(r.handles_avg)).collect();
@@ -155,7 +158,8 @@ pub fn summarize(app: &str, rows: &[MinuteRow], logical_cpus: u32) -> Option<App
         cpu_peak: rows.iter().map(|r| clean(r.cpu_peak)).fold(0.0, f32::max),
         gpu_avg: (gpu.iter().map(|g| f64::from(*g)).sum::<f64>() / n) as f32,
         gpu_p95: gpu[p95_index],
-        mem_avg: (ys.iter().sum::<f64>() / n) as u64,
+        mem_avg: (rows.iter().map(|r| u128::from(r.mem_avg)).sum::<u128>() / rows.len() as u128)
+            as u64,
         mem_peak: rows.iter().map(|r| r.mem_peak).max().unwrap_or(0),
         mem_last: last.mem_avg,
         mem_growth_per_hour: slope,
@@ -538,6 +542,25 @@ fn actions_for(kind: FindingKind, cfg: &InsightsConfig) -> &[Action] {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn average_memory_preserves_integer_bytes() {
+        let avg = |bytes| {
+            let mut m = row(1, 1., 1);
+            m.mem_avg = bytes;
+            m.mem_peak = bytes;
+            summarize("demo", &[m], 1).unwrap().mem_avg
+        };
+        assert_eq!(avg(1000), 1000);
+        let n = (1u64 << 53) + 1;
+        assert_eq!(avg(n), n);
+    }
+
+    #[test]
+    fn summary_handles_the_full_minute_range() {
+        let stats = summarize("demo", &[row(i64::MAX, 1., 2), row(i64::MIN, 1., 1)], 1).unwrap();
+        assert!(stats.mem_growth_per_hour > 0.);
+    }
 
     fn row(minute: i64, cpu: f32, mem_mb: u64) -> MinuteRow {
         MinuteRow {

@@ -456,11 +456,16 @@ pub fn remove_entry(text: &str, kind: EntryKind, name: &str) -> Result<String, S
     if doc.get(key).is_some_and(|i| !i.is_array_of_tables()) {
         return Err(format!("`{key}` must be an array of tables ([[{key}]])"));
     }
-    if let Some(tables) = doc.get_mut(key).and_then(|i| i.as_array_of_tables_mut()) {
-        tables.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
-        if tables.is_empty() {
-            doc.remove(key);
-        }
+    let Some(tables) = doc.get_mut(key).and_then(|i| i.as_array_of_tables_mut()) else {
+        return Ok(text.to_owned());
+    };
+    let before = tables.len();
+    tables.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
+    if tables.len() == before {
+        return Ok(text.to_owned());
+    }
+    if tables.is_empty() {
+        doc.remove(key);
     }
     Ok(doc.to_string())
 }
@@ -1107,6 +1112,13 @@ mod tests {
     use super::*;
     use crate::Config;
     use wtm_core::cpu::LogicalCpu;
+
+    #[test]
+    fn missing_placement_removal_is_byte_preserving() {
+        let unchanged = |text: &str| remove_entry(text, EntryKind::Pin, "missing").unwrap() == text;
+        assert!(unchanged("# mine\n"));
+        assert!(unchanged("# mine\r\ndry_run = true\r\n"));
+    }
 
     /// Four P-cores with two threads each (ids 256-263, processors 0-7),
     /// then four E-cores (ids 264-267, processors 8-11).

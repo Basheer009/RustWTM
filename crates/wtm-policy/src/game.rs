@@ -176,6 +176,9 @@ impl GameMode {
                 });
             }
         }
+        if self.cfg.actions.is_empty() {
+            return (out, change);
+        }
         for p in procs {
             let key = (p.pid, p.create_time);
             if keys.contains(&key)
@@ -208,6 +211,18 @@ impl GameMode {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn empty_actions_never_count_as_calmed() {
+        let mut g = GameMode::new(GameModeConfig {
+            actions: vec![],
+            power_plan: true,
+            ..Default::default()
+        });
+        let procs = [proc(10, "game.exe", 50.), proc(20, "busy.exe", 20.)];
+        assert!(g.tick(game(&[10]), &procs).0.is_empty());
+        assert_eq!((g.calmed(), g.tick(None, &procs).0.len()), (0usize, 0usize));
+    }
 
     fn proc(pid: u32, name: &str, cpu: f32) -> ProcessInfo {
         ProcessInfo {

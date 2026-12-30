@@ -204,9 +204,13 @@ impl Watch {
             self.tracks.clear();
             return Vec::new();
         }
-        let Some(report) = state.report.as_ref().filter(|_| state.error.is_none()) else {
-            // Docker went away: nothing is known about any container, so
-            // nothing is raised or ended until it answers again.
+        let Some(report) = state.report.as_ref().filter(|report| {
+            state.error.is_none()
+                && now.saturating_duration_since(report.sampled) <= wtm_core::docker::STALE
+        }) else {
+            // Docker went away or its last answer is old: nothing is known
+            // about any container, so nothing is raised or ended until it
+            // answers again.
             self.interrupt();
             return Vec::new();
         };
@@ -459,6 +463,32 @@ fn clock(at: SystemTime) -> String {
 mod tests {
     use super::*;
     use wtm_core::docker::{Metrics, Report};
+
+    #[test]
+    fn stale_listing_cannot_end_an_alert() {
+        let mut w = watch();
+        let t = Instant::now();
+        web(&mut w, t, 0, 360.);
+        assert!(above(&web(&mut w, t, 20, 360.)));
+        let at = t + Duration::from_secs(21);
+        let old = state("desktop", vec![], at);
+        assert_eq!(w.update(at + Duration::from_secs(31), &old).len(), 0usize);
+    }
+
+    #[test]
+    fn truncated_listing_still_follows_visible_containers() {
+        let mut w = watch();
+        let t = Instant::now();
+        assert!(web(&mut w, t, 0, 360.).is_empty());
+        let at = t + Duration::from_secs(20);
+        let mut partial = state(
+            "desktop",
+            vec![container("web", "a", true, Some(360.), at)],
+            at,
+        );
+        partial.report.as_mut().unwrap().truncated = true;
+        assert_eq!(w.update(at, &partial).len(), 1);
+    }
 
     const T0: u64 = 1000;
 

@@ -206,6 +206,16 @@ impl LimitPlanner {
         let mut ancestors = Vec::new();
         // Parents first, so a child joins its parent's group.
         order.sort_by_key(|&i| procs[i].create_time);
+        // Windows timestamps can tie. Within a tie the ancestor chain is
+        // always shorter for the parent, regardless of snapshot order.
+        for tied in order.chunk_by_mut(|&a, &b| procs[a].create_time == procs[b].create_time) {
+            if tied.len() > 1 {
+                tied.sort_by_cached_key(|&i| {
+                    chain(i, &mut ancestors);
+                    ancestors.len()
+                });
+            }
+        }
 
         let mut out = Vec::new();
         for i in order {
@@ -380,6 +390,19 @@ pub fn remove_app_limit(text: &str, name: &str, scope: LimitScope) -> Result<Str
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn tied_start_times_still_plan_parents_first() {
+        let run = |stamp| {
+            let mut planner = LimitPlanner::new(vec![
+                limit("child.exe", LimitScope::Each),
+                limit("parent.exe", LimitScope::Each),
+            ]);
+            pids(&planner.plan(&[p(11, 10, "child.exe", stamp), p(10, 1, "parent.exe", 10)]))
+        };
+        assert_eq!(run(11), [(10, Some(10)), (11, Some(10))]);
+        assert_eq!(run(10), vec![(10, Some(10)), (11, Some(10))]);
+    }
 
     fn p(pid: u32, parent: u32, name: &str, created: i64) -> ProcessInfo {
         ProcessInfo {

@@ -1,16 +1,5 @@
 use wtm_core::{ProcessInfo, SystemStats};
 
-/// Width of every column before NAME, including separators.
-const PREFIX_WIDTH: usize = 67;
-/// Width the NET/s column adds.
-const NET_WIDTH: usize = 11;
-
-/// Width before NAME; the NET/s column appears only when per-process
-/// network traffic was measured (`net`), since otherwise it would be all 0.
-fn prefix_width(net: bool) -> usize {
-    PREFIX_WIDTH + if net { NET_WIDTH } else { 0 }
-}
-
 pub fn header(net: bool) -> String {
     let net = if net {
         format!(" {:>10}", "NET/s")
@@ -26,19 +15,13 @@ pub fn header(net: bool) -> String {
 /// Formats one process; the name is truncated so the line fits `width`
 /// columns. `net` adds the network column (see [`header`]).
 pub fn row(p: &ProcessInfo, width: usize, net: bool) -> String {
-    let name_width = width.saturating_sub(prefix_width(net)).max(8);
-    let name: String = if p.name.chars().count() > name_width {
-        p.name.chars().take(name_width - 1).chain(['…']).collect()
-    } else {
-        p.name.clone()
-    };
     let net = if net {
         format!(" {:>10}", bytes(p.net_rate()))
     } else {
         String::new()
     };
-    format!(
-        "{:>7} {:>7} {:>6.1} {:>6.1} {:>10} {:>5} {:>7} {:>10}{net}  {}",
+    let mut line = format!(
+        "{:>7} {:>7} {:>6.1} {:>6.1} {:>10} {:>5} {:>7} {:>10}{net}  ",
         p.pid,
         p.parent_pid,
         clean_pct(p.cpu_percent),
@@ -47,8 +30,20 @@ pub fn row(p: &ProcessInfo, width: usize, net: bool) -> String {
         p.thread_count,
         p.handle_count,
         bytes(p.io_rate()),
-        name
-    )
+    );
+    // The numeric prefix is ASCII and large counters can exceed their field width.
+    if line.len() >= width {
+        line.truncate(width);
+    } else {
+        let remaining = width - line.len();
+        if p.name.chars().count() > remaining {
+            line.extend(p.name.chars().take(remaining - 1));
+            line.push('…');
+        } else {
+            line.push_str(&p.name);
+        }
+    }
+    line
 }
 
 /// Appended to a summary line when per-process network traffic was not
@@ -120,6 +115,10 @@ pub fn bytes(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prefix_width(net: bool) -> usize {
+        if net { 78 } else { 67 }
+    }
 
     #[test]
     fn formats_bytes() {
@@ -203,6 +202,7 @@ mod tests {
             memory: Default::default(),
             gpu_detail: Default::default(),
         };
+        assert_eq!(row(&p, 80, true).chars().count(), 80);
         let traced = row(&p, usize::MAX, true);
         assert!(traced.contains("2.0 KiB"), "{traced}");
         assert_eq!(traced.find("app.exe"), Some(prefix_width(true)));

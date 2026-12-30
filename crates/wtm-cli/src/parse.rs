@@ -43,9 +43,10 @@ pub fn size(s: &str) -> Result<u64, String> {
 
 /// Parses `20` or `20%`; must be in (0, 100].
 pub fn percent(s: &str) -> Result<f32, String> {
+    let s = s.trim();
     let v: f32 = s
-        .trim()
-        .trim_end_matches('%')
+        .strip_suffix('%')
+        .unwrap_or(s)
         .parse()
         .map_err(|_| format!("invalid percentage: {s}"))?;
     if v > 0.0 && v <= 100.0 {
@@ -63,7 +64,7 @@ pub fn cpu_list(s: &str) -> Result<u64, String> {
         return nonzero(mask);
     }
     let mut mask = 0u64;
-    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+    for part in s.split(',').map(str::trim) {
         let (lo, hi) = match part.split_once('-') {
             Some((a, b)) => (cpu_index(a)?, cpu_index(b)?),
             None => (cpu_index(part)?, cpu_index(part)?),
@@ -124,6 +125,18 @@ pub fn format_cpu_list(mask: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_list_requires_an_index_between_commas() {
+        for invalid in [",1", "0,,2", "2,"] {
+            assert!(cpu_list(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn percent_rejects_repeated_suffix() {
+        assert!(percent("20%%").is_err());
+    }
 
     #[test]
     fn parses_sizes() {

@@ -59,10 +59,11 @@ impl Endpoint {
         {
             return Self::from_host("DOCKER_HOST".into(), &host);
         }
-        let config = if home
-            .join("config.json")
-            .try_exists()
-            .map_err(|_| "Docker configuration is unreadable")?
+        let config = if explicit_context.is_none()
+            && home
+                .join("config.json")
+                .try_exists()
+                .map_err(|_| "Docker configuration is unreadable")?
         {
             json_file(&home.join("config.json"))?
         } else {
@@ -129,9 +130,13 @@ pub fn http_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let header =
         std::str::from_utf8(&raw[..header_end]).map_err(|_| "Invalid Docker HTTP headers")?;
     let mut lines = header.split("\r\n");
-    let status = lines
+    let mut status_line = lines.next().unwrap_or_default().split_ascii_whitespace();
+    if !matches!(status_line.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err("Invalid Docker HTTP version".into());
+    }
+    let status = status_line
         .next()
-        .and_then(|line| line.split_whitespace().nth(1))
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or("Invalid Docker HTTP status")?;
     let mut chunked = false;
@@ -139,7 +144,7 @@ pub fn http_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     for line in lines {
         let (key, value) = line.split_once(':').ok_or("Invalid Docker HTTP header")?;
         if key.eq_ignore_ascii_case("transfer-encoding") {
-            if !value.trim().eq_ignore_ascii_case("chunked") {
+            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
                 return Err("Unsupported Docker transfer encoding".into());
             }
             chunked = true;
@@ -184,6 +189,9 @@ pub fn http_body(raw: &[u8]) -> Result<Vec<u8>, String> {
                         .position(|w| w == b"\r\n")
                         .ok_or("Incomplete Docker chunk terminator")?;
                     if end == 0 {
+                        if body.len() != 2 {
+                            return Err("Unexpected data after Docker chunk terminator".into());
+                        }
                         break;
                     }
                     let trailer = std::str::from_utf8(&body[..end])
@@ -248,12 +256,13 @@ impl Metrics {
             _ => cpu,
         })
         .filter(|s| s.is_finite())
+        .map(|s| s.min(100.0))
     }
     /// Memory as a share of the container's limit, 0–100. Without a limit
     /// of its own, Docker reports the memory of its host or VM as the limit.
     pub fn memory_share(&self) -> Option<f32> {
         let (used, limit) = (self.memory?, self.limit.filter(|l| *l > 0)?);
-        Some((used as f64 / limit as f64 * 100.0) as f32)
+        Some((used.min(limit) as f64 / limit as f64 * 100.0) as f32)
     }
 }
 #[derive(Clone, Debug, Default)]
@@ -395,12 +404,59 @@ struct Previous {
     sample: String,
     cpu: Option<u64>,
     system: Option<u64>,
-    rx: Option<u64>,
-    tx: Option<u64>,
-    read: Option<u64>,
-    write: Option<u64>,
+    networks: HashMap<String, NetworkBytes>,
+    read: DiskCounters,
+    write: DiskCounters,
     metrics: Metrics,
 }
+struct NetworkBytes {
+    rx: Option<u64>,
+    tx: Option<u64>,
+}
+
+// Linux reports one counter per major/minor pair. Windows reports one total.
+type DiskCounters = HashMap<Option<(u64, u64)>, u64>;
+
+fn disk_counters(v: &Value, op: &str, windows: &str) -> DiskCounters {
+    let mut counters = DiskCounters::new();
+    if let Some(rows) = v
+        .pointer("/blkio_stats/io_service_bytes_recursive")
+        .and_then(Value::as_array)
+    {
+        for row in rows
+            .iter()
+            .filter(|r| r["op"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(op)))
+        {
+            let Some(value) = row["value"].as_u64() else {
+                return DiskCounters::new();
+            };
+            let id = (
+                row["major"].as_u64().unwrap_or(0),
+                row["minor"].as_u64().unwrap_or(0),
+            );
+            if counters.insert(Some(id), value).is_some() {
+                return DiskCounters::new();
+            }
+        }
+    }
+    if counters.is_empty()
+        && let Some(n) = number(v, windows)
+    {
+        counters.insert(None, n);
+    }
+    counters
+}
+
+fn disk_rate(now: &DiskCounters, old: &DiskCounters, dt: f64) -> Option<f64> {
+    if now.is_empty() || now.len() != old.len() {
+        return None;
+    }
+    let bytes = now.iter().try_fold(0_u64, |sum, (id, value)| {
+        sum.checked_add(value.checked_sub(*old.get(id)?)?)
+    })?;
+    Some(bytes as f64 / dt)
+}
+
 impl Sampler {
     pub fn sample(
         &mut self,
@@ -566,7 +622,10 @@ impl Sampler {
                 128 * 1024,
             )
             .and_then(|b| {
-                serde_json::from_slice::<Value>(&b).map_err(|_| "Invalid Docker statistics".into())
+                serde_json::from_slice::<Value>(&b)
+                    .ok()
+                    .filter(Value::is_object)
+                    .ok_or_else(|| "Invalid Docker statistics".into())
             }) {
                 Ok(value) => {
                     c.metrics = self.measure(&c.id, &value, Instant::now());
@@ -639,29 +698,22 @@ impl Sampler {
         }
         let cpu = number(v, "/cpu_stats/cpu_usage/total_usage");
         let system = number(v, "/cpu_stats/system_cpu_usage");
-        let sum_net = |key: &str| {
-            v["networks"].as_object().map(|net| {
-                net.values()
-                    .filter_map(|n| n[key].as_u64())
-                    .fold(0u64, u64::saturating_add)
+        let networks: HashMap<_, _> = v["networks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, n)| {
+                (
+                    name.clone(),
+                    NetworkBytes {
+                        rx: n["rx_bytes"].as_u64(),
+                        tx: n["tx_bytes"].as_u64(),
+                    },
+                )
             })
-        };
-        let sum_io = |op: &str| {
-            v.pointer("/blkio_stats/io_service_bytes_recursive")
-                .and_then(Value::as_array)
-                .map(|rows| {
-                    rows.iter()
-                        .filter(|r| r["op"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(op)))
-                        .filter_map(|r| r["value"].as_u64())
-                        .fold(0u64, u64::saturating_add)
-                })
-        };
-        let (rx, tx, read, write) = (
-            sum_net("rx_bytes"),
-            sum_net("tx_bytes"),
-            sum_io("read").or_else(|| number(v, "/storage_stats/read_size_bytes")),
-            sum_io("write").or_else(|| number(v, "/storage_stats/write_size_bytes")),
-        );
+            .collect();
+        let read = disk_counters(v, "read", "/storage_stats/read_size_bytes");
+        let write = disk_counters(v, "write", "/storage_stats/write_size_bytes");
         let usage = number(v, "/memory_stats/usage")
             .or_else(|| number(v, "/memory_stats/privateworkingset"));
         let cache = number(v, "/memory_stats/stats/total_inactive_file")
@@ -678,11 +730,13 @@ impl Sampler {
             m.memory_history = old.metrics.memory_history.clone();
             let dt = now.saturating_duration_since(old.time).as_secs_f64();
             if dt > 0.0 && dt <= STALE.as_secs_f64() {
-                let cores = number(v, "/cpu_stats/online_cpus").or_else(|| {
-                    v.pointer("/cpu_stats/cpu_usage/percpu_usage")
-                        .and_then(Value::as_array)
-                        .map(|a| a.len() as u64)
-                });
+                let cores = number(v, "/cpu_stats/online_cpus")
+                    .filter(|n| *n > 0)
+                    .or_else(|| {
+                        v.pointer("/cpu_stats/cpu_usage/percpu_usage")
+                            .and_then(Value::as_array)
+                            .map(|a| a.len() as u64)
+                    });
                 if let (Some(delta), Some(cores)) = (
                     system
                         .zip(old.system)
@@ -710,17 +764,19 @@ impl Sampler {
                         .and_then(|(n, o)| n.checked_sub(o))
                         .map(|n| n as f64 / dt)
                 };
-                if v["networks"].is_object() {
-                    m.rx_rate = rate(rx, old.rx);
-                    m.tx_rate = rate(tx, old.tx);
+                // A busy peer can hide an interface reset in the aggregate.
+                if !networks.is_empty() && networks.len() == old.networks.len() {
+                    let network_rate = |counter: fn(&NetworkBytes) -> Option<u64>| {
+                        networks.iter().try_fold(0.0, |sum, (name, current)| {
+                            let before = old.networks.get(name)?;
+                            Some(sum + rate(counter(current), counter(before))?)
+                        })
+                    };
+                    m.rx_rate = network_rate(|n| n.rx);
+                    m.tx_rate = network_rate(|n| n.tx);
                 }
-                if v.pointer("/blkio_stats/io_service_bytes_recursive")
-                    .is_some_and(Value::is_array)
-                    || v["storage_stats"].is_object()
-                {
-                    m.read_rate = rate(read, old.read);
-                    m.write_rate = rate(write, old.write);
-                }
+                m.read_rate = disk_rate(&read, &old.read, dt);
+                m.write_rate = disk_rate(&write, &old.write, dt);
             } else {
                 m.cpu_history.clear();
                 m.memory_history.clear();
@@ -749,8 +805,7 @@ impl Sampler {
                 sample,
                 cpu,
                 system,
-                rx,
-                tx,
+                networks,
                 read,
                 write,
                 metrics: m.clone(),
@@ -788,6 +843,76 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn invalid_statistics_do_not_clear_sampling_errors() {
+        let check = |data: &str| {
+            let mut s = Sampler::default();
+            let id = "a".repeat(64);
+            s.errors.insert(id.clone(), "old error".into());
+            let report = s
+                .collect(
+                    &endpoint(),
+                    None,
+                    &AtomicBool::new(false),
+                    &mut |path, _| {
+                        if path == "/version" {
+                            Ok(br#"{"ApiVersion":"1.45"}"#.to_vec())
+                        } else if path.ends_with("all=1") {
+                            Ok(serde_json::to_vec(&json!([{"Id":id,"State":"running"}])).unwrap())
+                        } else {
+                            Ok(data.as_bytes().to_vec())
+                        }
+                    },
+                )
+                .unwrap();
+            report.containers[0].metrics_error.is_some()
+        };
+        assert!(check("{"));
+        assert!(check("null"));
+    }
+
+    #[test]
+    fn chunk_terminator_must_end_single_response() {
+        let ok = |tail: &str| {
+            http_body(
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n{tail}")
+                    .as_bytes(),
+            )
+            .is_ok()
+        };
+        assert!(ok(""));
+        assert!(!ok("extra"));
+    }
+
+    #[test]
+    fn repeated_chunked_coding_is_rejected() {
+        let ok = |more: &str| {
+            http_body(
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n{more}\r\n0\r\n\r\n")
+                    .as_bytes(),
+            )
+            .is_ok()
+        };
+        assert!(ok(""));
+        assert!(!ok("transfer-encoding: chunked\r\n"));
+    }
+
+    #[test]
+    fn http_status_requires_version_and_three_digits() {
+        let ok = |s: &str| http_body(format!("{s}\r\n\r\n{{}}").as_bytes()).is_ok();
+        assert!(ok("HTTP/1.1 200 OK"));
+        assert_eq!((ok("NOPE 200 OK"), ok("HTTP/1.1 0200 OK")), (false, false));
+    }
+
+    #[test]
+    fn block_reset_is_checked_per_device() {
+        let v = |a, b| json!({"blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","major":8,"minor":0,"value":a},{"op":"Read","major":8,"minor":1,"value":b}]}});
+        let rate = |a, b| second_sample(v(10, 100), v(a, b)).read_rate;
+        assert_eq!(rate(20, 120), Some(30.));
+        assert_eq!(rate(200, 1), None);
+    }
+
     fn endpoint() -> Endpoint {
         Endpoint::from_host("test".into(), "npipe:////./pipe/docker_engine").unwrap()
     }
@@ -831,6 +956,9 @@ mod tests {
             );
             assert!(Endpoint::resolve(&root, None, Some("tcp://remote:2375".into())).is_err());
             assert!(Endpoint::resolve(&root, Some("missing".into()), None).is_err());
+            std::fs::write(root.join("config.json"), b"{").unwrap();
+            assert!(Endpoint::resolve(&root, Some("desktop-linux".into()), None).is_ok());
+            assert!(Endpoint::resolve(&root, None, None).is_err());
         });
         std::fs::remove_dir_all(&root).unwrap();
         result.unwrap();
@@ -934,6 +1062,65 @@ mod tests {
         for tail in ["\r\n", "Digest: value\r\n\r\n"] {
             assert_eq!(http_body(response(tail).as_bytes()).unwrap(), b"{}");
         }
+    }
+
+    #[test]
+    fn alert_shares_are_bounded_without_changing_raw_metrics() {
+        let m = Metrics {
+            cpu: Some(410.0),
+            cpu_cores: Some(4),
+            memory: Some(150),
+            limit: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(m.cpu_share(), Some(100.0));
+        assert_eq!(m.memory_share(), Some(100.0));
+    }
+
+    fn second_sample(first: Value, second: Value) -> Metrics {
+        let mut sampler = Sampler::default();
+        let t = Instant::now();
+        sampler.measure("a", &first, t);
+        sampler.measure("a", &second, t + Duration::from_secs(1))
+    }
+
+    #[test]
+    fn zero_online_count_uses_per_cpu_samples() {
+        let mut next = stats(200, 1400, 300, "two");
+        next["cpu_stats"]["online_cpus"] = json!(0);
+        next["cpu_stats"]["cpu_usage"]["percpu_usage"] = json!([1, 2, 3, 4]);
+        let m = second_sample(stats(100, 1000, 100, "one"), next);
+        assert_eq!(m.cpu, Some(100.0));
+    }
+
+    #[test]
+    fn network_rates_require_each_interface_counter() {
+        for before in [Value::Null, json!(100)] {
+            let mut first = stats(100, 1000, 100, "one");
+            let mut next = stats(200, 1400, 300, "two");
+            first["networks"]["eth1"] = json!({"rx_bytes":before,"tx_bytes":100});
+            next["networks"]["eth1"] = json!({"rx_bytes":1,"tx_bytes":300});
+            let m = second_sample(first, next);
+            assert_eq!(m.rx_rate, None);
+            assert_eq!(m.tx_rate, Some(600.0));
+        }
+    }
+
+    #[test]
+    fn absent_block_counters_are_unknown_and_windows_storage_still_works() {
+        let sample = |n| {
+            json!({"blkio_stats":{"io_service_bytes_recursive":[]},
+            "storage_stats":{"read_size_bytes":n}})
+        };
+        let m = second_sample(sample(10), sample(30));
+        assert_eq!(m.read_rate, Some(20.0));
+        let sample = |n| {
+            json!({"blkio_stats":{"io_service_bytes_recursive":[
+            {"op":"Read"},{"op":"Write","value":n}]}})
+        };
+        let m = second_sample(sample(10), sample(30));
+        assert_eq!(m.read_rate, None);
+        assert_eq!(m.write_rate, Some(20.0));
     }
 
     #[test]

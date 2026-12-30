@@ -173,13 +173,16 @@ pub fn find_swarms<'a>(procs: &'a [ProcessInfo], cfg: &SwarmConfig) -> Vec<Swarm
         })
         .map(|members| {
             // Borrowed names while counting; one copy per distinct parent.
-            let mut parents: HashMap<Option<&str>, usize> = HashMap::new();
+            let mut parents = HashMap::new();
             for p in &members {
                 let parent = live_parent(p, &by_pid).map(|q| q.name.as_str());
-                *parents.entry(parent).or_default() += 1;
+                let (_, count) = parents
+                    .entry(parent.map(NameKey::new))
+                    .or_insert((parent, 0));
+                *count += 1;
             }
             let mut parents: Vec<(Option<String>, usize)> = parents
-                .into_iter()
+                .into_values()
                 .map(|(p, n)| (p.map(str::to_owned), n))
                 .collect();
             parents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -223,7 +226,7 @@ impl SwarmWatch {
         let swarms = find_swarms(procs, cfg);
         // Only the few already reported names need counting.
         if !self.reported.is_empty() {
-            let rearm = (cfg.min_count / 2).max(1);
+            let rearm = cfg.min_count.div_ceil(2).max(1);
             let mut counts: HashMap<NameKey, usize> = HashMap::new();
             for p in procs {
                 *counts.entry(NameKey::new(&p.name)).or_default() += 1;
@@ -243,6 +246,39 @@ impl SwarmWatch {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn parent_programs_group_case_insensitively() {
+        let groups = |name| {
+            let mut all = vec![proc(10, 1, "build.exe", 1), proc(11, 1, name, 1)];
+            all.extend((100..130).map(|id| proc(id, 10 + id % 2, "tool.exe", 3)));
+            find_swarms(&all, &cfg())[0].parents.clone()
+        };
+        assert_eq!(groups("build.exe").len(), 1);
+        assert_eq!(
+            groups("BUILD.EXE"),
+            vec![(Some("build.exe".into()), 30usize)]
+        );
+    }
+
+    #[test]
+    fn odd_threshold_rearms_below_exact_half() {
+        let alerts = |count| {
+            let full = procs();
+            let mut w = SwarmWatch::new();
+            assert_eq!(w.tick(&full, &cfg()).len(), 1);
+            let small: Vec<_> = full
+                .iter()
+                .filter(|p| p.name.eq_ignore_ascii_case("powershell.exe"))
+                .take(count)
+                .cloned()
+                .collect();
+            w.tick(&small, &cfg());
+            w.tick(&full, &cfg()).len()
+        };
+        assert_eq!(alerts(13), 0);
+        assert_eq!(alerts(12), 1usize);
+    }
 
     fn proc(pid: u32, parent: u32, name: &str, create: i64) -> ProcessInfo {
         ProcessInfo {

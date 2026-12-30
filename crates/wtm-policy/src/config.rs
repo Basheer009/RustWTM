@@ -263,12 +263,12 @@ pub fn set_config_value(
 
 fn validate_block(name: &str) -> Result<(), String> {
     if name.contains(['\\', '/', '*', '?', '"']) || name.trim() != name {
-        return Err("must be a plain file name like pp.exe (no path or wildcards)".into());
+        return Err("must be a plain file name like app.exe (no path or wildcards)".into());
     }
     if !name.to_ascii_lowercase().ends_with(".exe") || name.len() <= 4 {
         return Err("must end with .exe".into());
     }
-    if name.len() > 255 {
+    if name.encode_utf16().count() > 255 {
         return Err("must be at most 255 characters".into());
     }
     // Blocking these breaks signing in, elevation (and with it the way back:
@@ -302,6 +302,18 @@ fn validate_block(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_error_gives_a_printable_example() {
+        assert!(validate_block("*.exe").unwrap_err().contains("app.exe"));
+    }
+
+    #[test]
+    fn block_name_length_uses_windows_units() {
+        let name = |s: &str| format!("{}.exe", s.repeat(251));
+        assert!(validate_block(&name("é")).is_ok());
+        assert!(validate_block(&name("😀")).is_err());
+    }
 
     #[test]
     fn single_values_are_set_keeping_comments() {

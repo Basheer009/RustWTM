@@ -103,6 +103,8 @@ pub struct Series {
 #[derive(Debug, Clone, Default)]
 pub struct History {
     series: BTreeMap<(String, String), Series>,
+    /// The reader can repeat a cached measurement after Clear.
+    cleared_through: Option<Instant>,
     /// Changed since the last save.
     pub dirty: bool,
     /// Cleared since the last save: the file is rewritten at once, even if
@@ -143,6 +145,9 @@ impl History {
     }
 
     pub fn clear(&mut self) {
+        self.cleared_through = self
+            .cleared_through
+            .max(self.series.values().filter_map(|s| s.last).max());
         self.series.clear();
         self.dirty = true;
         self.cleared = true;
@@ -157,11 +162,17 @@ impl History {
             let Some(measured) = m.measured.filter(|_| m.fresh(now)) else {
                 continue;
             };
-            if m.cpu.is_none() && m.memory.is_none() {
+            let cpu = m.cpu.filter(|v| v.is_finite() && *v >= 0.0);
+            if cpu.is_none() && m.memory.is_none() {
                 continue;
             }
             let key = (context.clone(), c.name.clone());
-            if self.series.get(&key).and_then(|s| s.last) == Some(measured) {
+            let last = self
+                .series
+                .get(&key)
+                .and_then(|s| s.last)
+                .or(self.cleared_through);
+            if last.is_some_and(|at| measured <= at) {
                 // Docker had no newer sample of it.
                 continue;
             }
@@ -172,7 +183,6 @@ impl History {
             let series = self.series.entry(key).or_default();
             series.last = Some(measured);
             series.seen = unix_minute(wall);
-            series.per_core = m.cpu_cores.is_some();
             if series.minutes.back().is_none_or(|b| b.minute < minute) {
                 series.minutes.push_back(Minute::new(minute));
             }
@@ -181,12 +191,24 @@ impl History {
             let Some(slot) = series.minutes.back_mut().filter(|b| b.minute == minute) else {
                 continue;
             };
-            if let Some(cpu) = m.cpu.filter(|v| v.is_finite() && *v >= 0.0) {
+            if let Some(cpu) = cpu {
+                series.per_core = m.cpu_cores.is_some();
+                if slot.cpu_count == u32::MAX {
+                    // A corrupt saved counter must not break the next update.
+                    slot.cpu_count = 0;
+                    slot.cpu_sum = 0.0;
+                    slot.cpu_peak = 0.0;
+                }
                 slot.cpu_sum += f64::from(cpu);
                 slot.cpu_count += 1;
                 slot.cpu_peak = slot.cpu_peak.max(cpu);
             }
             if let Some(memory) = m.memory {
+                if slot.memory_count == u32::MAX {
+                    slot.memory_count = 0;
+                    slot.memory_sum = 0.0;
+                    slot.memory_peak = 0;
+                }
                 slot.memory_sum += memory as f64;
                 slot.memory_count += 1;
                 slot.memory_peak = slot.memory_peak.max(memory);
@@ -488,7 +510,9 @@ fn condense(points: &[(i64, f32, f32)], start: i64, span: i64, width: usize) -> 
         let slot = if per_minute {
             minute
         } else {
-            ((minute - start) as f64 / span as f64 * width as f64).floor() as i64
+            // The current minute lies exactly on the right edge.
+            let pixel = ((minute - start) as f64 / span as f64 * width as f64).floor() as i64;
+            pixel.min(width as i64 - 1)
         };
         match out.last_mut() {
             Some(last) if last.slot == slot => {
@@ -578,6 +602,96 @@ pub fn fixture(wall: SystemTime) -> History {
 mod tests {
     use super::*;
     use wtm_core::docker::{Container, Endpoint, Metrics};
+
+    #[test]
+    fn current_minute_fits_the_last_pixel() {
+        let slots = |end, width| {
+            let points: Vec<_> = (1..=end).map(|i| (i, 1., 2.)).collect();
+            condense(&points, 0, 60, width).len()
+        };
+        assert_eq!(slots(59, 2), 2);
+        assert_eq!(slots(60, 2), 2usize);
+    }
+
+    #[test]
+    fn invalid_saved_count_cannot_break_the_next_recording() {
+        let t = Instant::now();
+        let wall = noon();
+        let mut h = History::default();
+        let first = report("desktop", &[("web", Some(100.), t)]);
+        h.record(t, wall, &first);
+        let mut file = h.to_file();
+        file.containers[0].minutes[0].cpu_count = u32::MAX;
+        let mut loaded = History::from_text(&serde_json::to_string(&file).unwrap(), wall);
+        loaded.record(t, wall, &first);
+        assert_eq!(
+            loaded.series("desktop", "web").unwrap().minutes[0].cpu_count,
+            1
+        );
+    }
+
+    #[test]
+    fn clear_rejects_cached_samples_already_forgotten() {
+        let t = Instant::now();
+        let wall = noon();
+        let mut h = History::default();
+        let first = report("desktop", &[("web", Some(100.), t)]);
+        h.record(t, wall, &first);
+        let d = Duration::from_secs(5);
+        h.clear();
+        assert!(h.is_empty());
+        h.record(t + d, wall + d, &first);
+        assert!(h.is_empty());
+    }
+
+    #[test]
+    fn replayed_older_sample_is_not_counted_twice() {
+        let t = Instant::now();
+        let wall = noon();
+        let mut h = History::default();
+        let first = report("desktop", &[("web", Some(100.), t)]);
+        h.record(t, wall, &first);
+        let d = Duration::from_secs(5);
+        let newer = report("desktop", &[("web", Some(200.), t + d)]);
+        h.record(t + d, wall + d, &newer);
+        assert_eq!(h.series("desktop", "web").unwrap().minutes[0].cpu_count, 2);
+        h.record(t + d, wall + d, &first);
+        assert_eq!(
+            h.series("desktop", "web").unwrap().minutes[0].cpu_count,
+            2u32
+        );
+    }
+
+    #[test]
+    fn invalid_cpu_alone_cannot_create_a_minute() {
+        let t = Instant::now();
+        let wall = noon();
+        let add = |cpu| {
+            let mut h = History::default();
+            let mut r = report("desktop", &[("web", cpu, t)]);
+            r.containers[0].metrics.memory = None;
+            h.record(t, wall, &r);
+            h.is_empty()
+        };
+        assert!(add(None));
+        assert!(add(Some(f32::NAN)));
+        assert!(add(Some(-1.)));
+    }
+
+    #[test]
+    fn memory_only_sample_keeps_cpu_units() {
+        let t = Instant::now();
+        let wall = noon();
+        let mut h = History::default();
+        let first = report("desktop", &[("web", Some(100.), t)]);
+        h.record(t, wall, &first);
+        let d = Duration::from_secs(5);
+        assert!(h.series("desktop", "web").unwrap().per_core);
+        let mut partial = report("desktop", &[("web", None, t + d)]);
+        partial.containers[0].metrics.cpu_cores = None;
+        h.record(t + d, wall + d, &partial);
+        assert!(h.series("desktop", "web").unwrap().per_core);
+    }
 
     fn report(context: &str, rows: &[(&str, Option<f32>, Instant)]) -> Report {
         Report {

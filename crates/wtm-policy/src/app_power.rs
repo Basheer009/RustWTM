@@ -174,7 +174,8 @@ impl AppPower {
             if !apps.is_empty() {
                 *seen = Some(now);
             }
-            let held = seen.is_some_and(|t| now.saturating_sub(t) <= e.hold_secs);
+            let held = !apps.is_empty()
+                || (e.hold_secs > 0 && seen.is_some_and(|t| now.saturating_sub(t) <= e.hold_secs));
             if !held {
                 *seen = None;
                 continue;
@@ -232,14 +233,19 @@ pub fn keep_awake(active: &[ActiveEntry]) -> Option<(KeepAwake, Vec<String>)> {
 /// The GUID of the plan `wanted` names (a GUID, with or without braces, or a
 /// plan name, ignoring case) among `plans` (`(GUID, name)`).
 pub fn resolve_plan(wanted: &str, plans: &[(String, String)]) -> Option<String> {
-    let wanted = wanted.trim().trim_start_matches('{').trim_end_matches('}');
+    let wanted = wanted.trim();
+    let id = wanted
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(wanted);
     plans
         .iter()
-        .find(|(guid, _)| guid.eq_ignore_ascii_case(wanted))
+        .find(|(guid, _)| guid.eq_ignore_ascii_case(id))
         .or_else(|| {
+            let lower = wanted.to_lowercase();
             plans
                 .iter()
-                .find(|(_, name)| name.trim().eq_ignore_ascii_case(wanted))
+                .find(|(_, name)| crate::glob::eq_lowercase(name.trim(), &lower))
         })
         .map(|(guid, _)| guid.clone())
 }
@@ -301,6 +307,30 @@ pub fn remove_while_running(text: &str, name: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::Config;
+
+    #[test]
+    fn zero_hold_ends_on_exit_within_one_second() {
+        let mut p = AppPower::new(config(TWO));
+        assert_eq!(p.tick(5, ["vlc.exe"]).len(), 1);
+        assert_eq!(p.tick(5, []).len(), 0usize);
+    }
+
+    #[test]
+    fn braces_belong_to_literal_plan_names() {
+        let list = vec![
+            (HIGH.to_owned(), "{Work}".into()),
+            ("other".into(), "Work".into()),
+        ];
+        assert_eq!(resolve_plan("Work", &list), Some("other".into()));
+        assert_eq!(resolve_plan("{Work}", &list), Some(HIGH.to_string()));
+    }
+
+    #[test]
+    fn localized_plan_names_ignore_case() {
+        let list = vec![(HIGH.to_owned(), "Économie".to_owned())];
+        assert_eq!(resolve_plan("Économie", &list), Some(HIGH.into()));
+        assert_eq!(resolve_plan("éCONOMIE", &list), Some(HIGH.to_string()));
+    }
 
     const HIGH: &str = "8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C";
 
