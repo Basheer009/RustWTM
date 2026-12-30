@@ -1,11 +1,6 @@
-//! Scheduled tasks inspection and enable/disable management via `schtasks`.
-
-use std::os::windows::process::CommandExt;
-use std::process::Command;
+//! Scheduled tasks inspection and enable/disable management.
 
 use serde::{Deserialize, Serialize};
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScheduledTask {
@@ -18,76 +13,27 @@ pub struct ScheduledTask {
     pub is_microsoft: bool,
 }
 
-fn parse_csv_row(line: &str) -> Vec<String> {
-    let mut cols = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                if in_quotes && chars.peek() == Some(&'"') {
-                    cur.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            ',' if !in_quotes => {
-                cols.push(std::mem::take(&mut cur));
-            }
-            _ => cur.push(c),
+impl From<wtm_sys::tasks::Task> for ScheduledTask {
+    fn from(task: wtm_sys::tasks::Task) -> Self {
+        Self {
+            name: task.path.rsplit('\\').next().unwrap_or_default().to_owned(),
+            is_microsoft: task.path.to_ascii_lowercase().starts_with(r"\microsoft\"),
+            path: task.path,
+            state: task.state.to_owned(),
+            command: task.command,
+            author: task.author,
+            enabled: task.enabled,
         }
     }
-    cols.push(cur);
-    cols
 }
 
 /// Lists scheduled tasks from Windows Task Scheduler.
 pub fn list_tasks() -> Result<Vec<ScheduledTask>, String> {
-    let out = Command::new("schtasks")
-        .args(["/Query", "/FO", "CSV", "/NH", "/V"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("schtasks: {e}"))?;
-
-    if !out.status.success() {
-        return Err("Could not query scheduled tasks".into());
-    }
-
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut tasks = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for line in text.lines() {
-        let cols = parse_csv_row(line);
-        let Some(task_path) = cols.get(1).map(|s| s.trim().to_owned()) else {
-            continue;
-        };
-        if task_path.is_empty() || task_path == "TaskName" || !seen.insert(task_path.clone()) {
-            continue;
-        }
-        let state = cols.get(3).map(|s| s.trim().to_owned()).unwrap_or_default();
-        let author = cols.get(7).map(|s| s.trim().to_owned()).unwrap_or_default();
-        let command = cols.get(8).map(|s| s.trim().to_owned()).unwrap_or_default();
-        let name = task_path
-            .rsplit('\\')
-            .next()
-            .unwrap_or(&task_path)
-            .to_owned();
-        let is_microsoft = task_path.to_ascii_lowercase().starts_with(r"\microsoft\");
-        let enabled = !state.to_ascii_lowercase().contains("disabled");
-
-        tasks.push(ScheduledTask {
-            name,
-            path: task_path,
-            state,
-            command,
-            author,
-            enabled,
-            is_microsoft,
-        });
-    }
+    let mut tasks: Vec<ScheduledTask> = wtm_sys::tasks::list()
+        .map_err(|e| format!("Could not query scheduled tasks: {e}"))?
+        .into_iter()
+        .map(ScheduledTask::from)
+        .collect();
 
     tasks.sort_by(|a, b| {
         a.is_microsoft
@@ -102,22 +48,15 @@ pub fn set_task_enabled(path: &str, enabled: bool) -> Result<(), String> {
     if path.is_empty() || path.chars().any(char::is_control) {
         return Err("Invalid scheduled task path".into());
     }
-    let flag = if enabled { "/Enable" } else { "/Disable" };
-    let out = Command::new("schtasks")
-        .args(["/Change", "/TN", path, flag])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("schtasks: {e}"))?;
-
-    if out.status.success() {
-        Ok(())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if err.is_empty() {
-            format!("Failed to update task '{path}' (administrator rights may be required)")
-        } else {
-            err
-        })
+    match wtm_sys::tasks::set_enabled(path, enabled) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "Failed to update task '{path}': it no longer exists"
+        )),
+        Err(e) if e.is_access_denied() => Err(format!(
+            "Failed to update task '{path}' (administrator rights may be required)"
+        )),
+        Err(e) => Err(format!("Failed to update task '{path}': {e}")),
     }
 }
 
@@ -125,12 +64,36 @@ pub fn set_task_enabled(path: &str, enabled: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn task(path: &str, state: &'static str, enabled: bool) -> ScheduledTask {
+        wtm_sys::tasks::Task {
+            path: path.to_owned(),
+            author: "Alice".to_owned(),
+            command: r#""C:\Program Files\App\app.exe" --bg"#.to_owned(),
+            state,
+            enabled,
+        }
+        .into()
+    }
+
     #[test]
-    fn parses_quoted_csv_row() {
-        let row = r#""HOST","\MyTask","N/A","Ready","","0","0","Alice","""C:\Program Files\App\app.exe"" --bg""#;
-        let cols = parse_csv_row(row);
-        assert_eq!(cols[1], r"\MyTask");
-        assert_eq!(cols[3], "Ready");
-        assert_eq!(cols[8], r#""C:\Program Files\App\app.exe" --bg"#);
+    fn a_task_keeps_its_name_command_and_state() {
+        let own = task(r"\Ordner\Prüfung, täglich", "Disabled", false);
+        assert_eq!(own.name, "Prüfung, täglich");
+        assert_eq!(own.path, r"\Ordner\Prüfung, täglich");
+        assert_eq!(own.command, r#""C:\Program Files\App\app.exe" --bg"#);
+        assert_eq!(own.state, "Disabled");
+        assert!(!own.enabled && !own.is_microsoft);
+
+        let windows = task(r"\Microsoft\Windows\Defrag\ScheduledDefrag", "Ready", true);
+        assert_eq!(windows.name, "ScheduledDefrag");
+        assert!(windows.enabled && windows.is_microsoft);
+        assert!(!task(r"\MicrosoftEdgeUpdate", "Ready", true).is_microsoft);
+    }
+
+    #[test]
+    fn switching_a_missing_or_invalid_task_fails() {
+        for path in ["", "\\a\nb", r"\RustWTM-test\does-not-exist"] {
+            assert!(set_task_enabled(path, false).is_err(), "{path:?}");
+        }
     }
 }

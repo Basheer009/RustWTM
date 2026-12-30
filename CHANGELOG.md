@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Scheduled tasks on a Windows that is not in English**: a disabled task was
+  shown as enabled, and a tweak that turns tasks off was never shown as
+  applied. Tasks whose name the console cannot write, such as an Arabic one,
+  can be switched on and off, and commands keep their quotes and commas. The
+  list, the tweaks and the security scan now read Task Scheduler itself
+  instead of the output of `schtasks`.
+
 ## [0.47.0] - 2026-12-30
 
 [Release scope and validation](docs/0.47.0-review.md)

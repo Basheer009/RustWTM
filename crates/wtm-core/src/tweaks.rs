@@ -6,15 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TweakGroup {
@@ -62,7 +58,7 @@ pub enum TweakOp {
     },
     /// Creates an empty key with an empty default value under HKCU (e.g. classic context menu).
     HkcuEmptyKey(&'static str),
-    /// Disables a scheduled task via `schtasks`.
+    /// Disables a scheduled task.
     DisableTask(&'static str),
 }
 
@@ -161,31 +157,12 @@ fn op_key(op: &TweakOp, idx: usize) -> String {
     }
 }
 
-/// Whether Windows has the scheduled task; editions differ.
-fn task_exists(task: &str) -> bool {
-    Command::new("schtasks")
-        .args(["/Query", "/TN", task])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .is_ok_and(|out| out.status.success())
-}
-
-/// Enables or disables a task. One this PC does not have needs neither.
-fn switch_task(task: &str, switch: &str) -> Result<(), String> {
-    let out = Command::new("schtasks")
-        .args(["/Change", "/TN", task, switch])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("{task}: {e}"))?;
-    if out.status.success() || !task_exists(task) {
-        return Ok(());
-    }
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    Err(if err.is_empty() {
-        format!("{task}: schtasks {switch} failed")
-    } else {
-        format!("{task}: {err}")
-    })
+/// Enables or disables a task. One this PC does not have needs neither;
+/// editions of Windows differ.
+fn switch_task(task: &str, enabled: bool) -> Result<(), String> {
+    wtm_sys::tasks::set_enabled(task, enabled)
+        .map(drop)
+        .map_err(|e| format!("{task}: {e}"))
 }
 
 fn read_op_applied(op: &TweakOp) -> bool {
@@ -209,19 +186,9 @@ fn read_op_applied(op: &TweakOp) -> bool {
         TweakOp::HkcuEmptyKey(path) => root_key(false)
             .open_subkey_with_flags(path, KEY_READ)
             .is_ok(),
+        // A task this PC does not have is as good as disabled.
         TweakOp::DisableTask(task) => {
-            let Ok(out) = Command::new("schtasks")
-                .args(["/Query", "/TN", task, "/FO", "LIST"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            else {
-                return false;
-            };
-            if !out.status.success() {
-                return true;
-            }
-            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-            text.contains("disabled")
+            wtm_sys::tasks::enabled(task).is_ok_and(|enabled| enabled != Some(true))
         }
     }
 }
@@ -295,7 +262,7 @@ pub fn apply_tweak(id: &str) -> Result<(), String> {
                         let enabled = !read_op_applied(op);
                         BackupEntry::TaskEnabled(enabled)
                     });
-                    switch_task(task, "/Disable")?;
+                    switch_task(task, false)?;
                 }
             }
             done += 1;
@@ -368,7 +335,7 @@ pub fn undo_tweak(id: &str) -> Result<(), String> {
             }
             TweakOp::DisableTask(task) => {
                 if matches!(prev, BackupEntry::TaskEnabled(true)) {
-                    switch_task(task, "/Enable")
+                    switch_task(task, true)
                 } else {
                     Ok(())
                 }
@@ -781,8 +748,7 @@ mod tests {
     #[test]
     fn a_task_this_pc_does_not_have_needs_no_switching() {
         let task = r"\RustWTM-test\does-not-exist";
-        assert!(!task_exists(task));
-        assert_eq!(switch_task(task, "/Disable"), Ok(()));
+        assert_eq!(switch_task(task, false), Ok(()));
         assert!(read_op_applied(&TweakOp::DisableTask(task)));
     }
 }
