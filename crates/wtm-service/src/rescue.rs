@@ -23,6 +23,12 @@ use wtm_policy::{
 
 use crate::events::EventLog;
 
+/// Who may open the record's files. Everyone may read the data directory, and
+/// whoever can open a file can also lock it: without this any program could
+/// stop placement by holding the record open. The owner is the service, or
+/// whoever runs the tests.
+const RECORD_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
+
 /// Processes placed per tick, so a huge process count cannot stall the
 /// engine; the rest follow on the next ticks.
 const PER_TICK: usize = 500;
@@ -171,6 +177,27 @@ impl Record {
         path.with_extension("jsonl")
     }
 
+    fn temp(path: &Path) -> PathBuf {
+        path.with_extension("json.tmp")
+    }
+
+    /// Creates `path` anew with [`RECORD_SDDL`] from the start.
+    fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        wtm_sys::security::create_private(path, RECORD_SDDL)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    /// Closes the files an earlier version left open to everyone's reading.
+    fn protect(path: &Path) {
+        for file in [path.to_owned(), Self::journal(path), Self::temp(path)] {
+            if file.is_file()
+                && let Err(error) = wtm_sys::security::set_dacl(&file, RECORD_SDDL)
+            {
+                tracing::warn!(%error, file = %file.display(), "placement record not protected");
+            }
+        }
+    }
+
     /// Everything recorded, oldest first, each write once. A line cut short
     /// by a crash was not followed by its write.
     fn read(path: &Path) -> std::io::Result<(Vec<Written>, Option<serde_json::Error>)> {
@@ -247,8 +274,9 @@ impl Record {
         let result = serde_json::to_vec(&written)
             .map_err(std::io::Error::other)
             .and_then(|bytes| {
-                let temp = self.path.with_extension("json.tmp");
-                std::fs::write(&temp, bytes)?;
+                let temp = Self::temp(&self.path);
+                // Closed before the rename, which keeps its permissions.
+                Self::create(&temp)?.write_all(&bytes)?;
                 std::fs::rename(&temp, &self.path)
             });
         let published = result.is_ok();
@@ -278,11 +306,12 @@ impl Record {
             lines.push(b'\n');
             serde_json::to_writer(&mut lines, w)?;
         }
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(Self::journal(&self.path))?
-            .write_all(&lines)
+        let journal = Self::journal(&self.path);
+        let mut file = match std::fs::OpenOptions::new().append(true).open(&journal) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::create(&journal)?,
+            result => result?,
+        };
+        file.write_all(&lines)
     }
 }
 
@@ -344,6 +373,7 @@ impl Rescue {
     /// Gives back what a previous run recorded and did not undo (it
     /// crashed or was killed), then records this run's writes at `path`.
     pub fn recover(&mut self, path: &Path) {
+        Record::protect(path);
         let recovery = Record::read(path).and_then(|(entries, damage)| {
             if let Some(error) = damage {
                 let backup = Record::set_aside(path)?;
@@ -464,18 +494,13 @@ impl Rescue {
 
     pub fn configure(&mut self, cfg: ReserveConfig, dry_run: bool) {
         if dry_run != self.dry_run {
-            if self.policy.engaged() {
-                // Hand the core back under the old mode, engage afresh under the new.
-                self.policy.set_config(ReserveConfig {
-                    rescue_core: false,
-                    ..cfg.clone()
-                });
-                self.policy.tick(Instant::now(), 0.0);
-            }
             self.release_all("configuration changed");
+            // Even a partly observed overload belongs to the previous mode.
+            self.policy = RescueCore::new(cfg);
+        } else {
+            self.policy.set_config(cfg);
         }
         self.dry_run = dry_run;
-        self.policy.set_config(cfg);
         // Programs the new settings leave alone (newly exempt) get every
         // core back now, not when the load recovers.
         let cfg = self.policy.config().clone();
@@ -1382,6 +1407,47 @@ mod placement_tests {
     }
 
     #[test]
+    fn ordinary_users_cannot_open_and_so_not_lock_the_record() {
+        // Whether the permissions of `path` name BUILTIN\Users.
+        fn names_users(path: &Path) -> bool {
+            let out = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/findsid", "*S-1-5-32-545"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let name = path.file_name().unwrap().to_str().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains(name)
+        }
+        let dir = record_path("private");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("placement.json");
+        let journal = Record::journal(&path);
+        // What an earlier version left: every user may read it.
+        for (file, bytes) in [(&path, &b"[{"[..]), (&journal, b"")] {
+            std::fs::write(file, bytes).unwrap();
+            wtm_sys::security::set_dacl(file, "D:P(A;;FA;;;OW)(A;;FR;;;BU)").unwrap();
+            assert!(names_users(file));
+        }
+
+        Record::protect(&path);
+        assert!(!names_users(&path) && !names_users(&journal));
+
+        let fake = Fake::default();
+        let mut r = rescue(&fake, &EventLog::default());
+        r.recover(&path);
+        assert!(!journal.exists());
+        assert!(!names_users(&dir.join("placement.damaged.json")));
+        assert!(!names_users(&path), "written whole");
+        let record = r.record.as_mut().unwrap();
+        record.add([&entry(10, vec![256])]).unwrap();
+        record.add([&entry(20, vec![257])]).unwrap();
+        assert!(!names_users(&journal), "journal created");
+        assert_eq!(recorded(&path).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn locked_recovery_input_survives_until_both_files_can_be_read() {
         use std::os::windows::fs::OpenOptionsExt;
 
@@ -1737,6 +1803,39 @@ cores = 1"
             ["place 10 [264, 265] Affinity { group: 0, mask: 768 }"]
         );
         assert_eq!(r.written[&(10, 10)].affinity, Some((768, 0xfff)));
+    }
+
+    #[test]
+    fn switching_modes_restarts_the_rescue_window_without_losing_recovery() {
+        let path = record_path("mode-switch");
+        let pending = entry(20, vec![257]);
+        Record::new(&path).add([&pending]).unwrap();
+        let fake = Fake::default();
+        fake.fail_release.lock().unwrap().insert(20);
+        let cfg = ReserveConfig::default();
+        let mut r = Rescue::with(
+            cfg.clone(),
+            true,
+            EventLog::default(),
+            Some(hybrid()),
+            Box::new(fake.clone()),
+        );
+        r.recover(&path);
+        let t = Instant::now();
+        let snap = snapshot(99.0, vec![proc(10, "busy.exe"), proc(20, "game.exe")]);
+        tick(&mut r, t, &snap);
+        r.configure(cfg, false);
+        assert_eq!(recorded(&path), [pending]);
+        fake.take();
+        fake.fail_release.lock().unwrap().clear();
+
+        tick(&mut r, t + Duration::from_secs(3), &snap);
+        assert_eq!(fake.take(), ["release 20"]);
+        assert!(!r.engaged());
+        tick(&mut r, t + Duration::from_secs(6), &snap);
+        assert_eq!(r.summary().unwrap().moved, 2);
+        r.release_all("test done");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

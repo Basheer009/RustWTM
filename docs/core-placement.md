@@ -139,7 +139,10 @@ written, then clears the record.
 While placements keep changing (the rescue core confines each new process
 under overload) new writes are only added to `placement.jsonl` beside it,
 one line each; the whole record is written at most every 30 seconds, which
-empties that journal. A restart reads both.
+empties that journal. A restart reads both. Only SYSTEM and administrators
+can open these files, so no other program can hold them locked. A record
+that cannot be parsed is kept as `placement.damaged.json`, and the journal
+is still used.
 
 ## Configuration
 
