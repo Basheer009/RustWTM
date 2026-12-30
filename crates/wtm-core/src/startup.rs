@@ -64,6 +64,10 @@ pub struct StartupEntry {
     /// publisher in the file itself.
     #[serde(default)]
     pub publisher: Option<String>,
+    /// A Store app's Application User Model ID, by which Windows knows its
+    /// icon.
+    #[serde(default)]
+    pub app_id: Option<String>,
 }
 
 /// StartupApproved values: an even first byte (or no value) means enabled.
@@ -122,6 +126,7 @@ fn registry_entries(
             scope,
             source,
             publisher: None,
+            app_id: None,
         })
         .collect()
 }
@@ -162,6 +167,7 @@ fn folder_entries_in(dir: Option<PathBuf>, scope: StartupScope) -> Vec<StartupEn
                 scope,
                 source: StartupSource::Folder,
                 publisher: None,
+                app_id: None,
             })
         })
         .collect()
@@ -236,6 +242,21 @@ pub fn executable(command: &str, var: impl Fn(&str) -> Option<String>) -> Option
     lower.ends_with(".exe").then_some(out)
 }
 
+/// `path` with its `%VARIABLES%` filled in through `var`; `None` when one is
+/// unknown.
+pub fn expand(path: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some((before, after)) = rest.split_once('%') {
+        let (name, tail) = after.split_once('%')?;
+        out.push_str(before);
+        out.push_str(&var(name)?);
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 fn set_approved(
     root: &RegKey,
     approved_base: &str,
@@ -267,6 +288,20 @@ pub fn set_startup_enabled(entry: &StartupEntry, enabled: bool) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variables_in_a_path_are_filled_in() {
+        let var = |name: &str| (name == "Root").then(|| r"C:\Windows".to_owned());
+        let expand = |path| expand(path, var);
+        assert_eq!(
+            expand(r"%Root%\a.ico").as_deref(),
+            Some(r"C:\Windows\a.ico")
+        );
+        assert_eq!(expand(r"D:\é\a.ico").as_deref(), Some(r"D:\é\a.ico"));
+        for unknown in [r"%Other%\a.ico", r"%Root%\100%.ico"] {
+            assert_eq!(expand(unknown), None, "{unknown}");
+        }
+    }
 
     #[test]
     fn startup_commands_name_their_program() {
@@ -357,6 +392,7 @@ mod tests {
             source: StartupSource::StoreApp,
             enabled: true,
             publisher: None,
+            app_id: None,
         };
         for enabled in [false, true] {
             let error = set_approved(&hkcu, &base, &entry, enabled).unwrap_err();
@@ -413,6 +449,7 @@ mod tests {
             source: StartupSource::Run,
             enabled: true,
             publisher: None,
+            app_id: None,
         };
         // Key name components are limited to 255 characters, so nothing is
         // created.
@@ -430,6 +467,7 @@ mod tests {
             source: StartupSource::Run,
             enabled: true,
             publisher: None,
+            app_id: None,
         };
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let subkey = format!(r"{APPROVED}\Run");

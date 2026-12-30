@@ -560,6 +560,7 @@ pub fn data() -> Data {
             source: StartupSource::Run,
             enabled: true,
             publisher: None,
+            app_id: None,
         }]),
         app_history: Some(Ok((
             vec![AppStats {
@@ -1039,6 +1040,7 @@ fn arrow_keys_move_the_startup_selection() {
                 source: StartupSource::Run,
                 enabled: true,
                 publisher: None,
+                app_id: None,
             })
             .collect(),
     );
@@ -1990,6 +1992,7 @@ fn store_apps_are_listed_but_switched_in_windows_settings() {
         source: StartupSource::StoreApp,
         enabled: true,
         publisher: Some("Example Software Ltd.".into()),
+        app_id: Some("Example.Chat_0123456789abc!App".into()),
     }]);
     let mut h = Harness::builder()
         .allow_missing_glyphs()

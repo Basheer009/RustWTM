@@ -261,7 +261,7 @@ fn relative_luminance(c: Color32) -> f32 {
     channel(c.r()) * 0.2126 + channel(c.g()) * 0.7152 + channel(c.b()) * 0.0722
 }
 
-fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
     let (a, b) = (relative_luminance(a), relative_luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
