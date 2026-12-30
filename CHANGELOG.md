@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-30
+
+[Release scope and validation](docs/0.47.0-review.md)
+
 ### Added
 
 - **What an interpreter runs**: in the process list, the rows of Python, Node,
@@ -31,12 +35,30 @@ All notable changes to this project are documented here. The format follows
   another name, what the journal beside it holds is still given back, and
   placement goes on. A record that another program has locked is read again
   until it opens, and no app is placed while its placement cannot be recorded.
+  Only SYSTEM and administrators can open the record now, so that no other
+  program can lock it.
 - **Making a CPU or memory limit stricter starts its waiting time again**, so
   the governor, the memory guard and the rescue core no longer act on load
   measured against the old limit.
+- Turning dry run on or off starts the rescue core's waiting time again.
 - An app that comes back just as its hold time ends waits the whole
   `hold_secs` again before its cores are separated.
 - `?` in a rule's pattern matches one letter for names with `İ` too.
+- **Container readings and alerts are more careful**: network and disk rates
+  are worked out for each interface and disk, so a counter that starts again
+  no longer hides in the total. An old reading from Docker no longer ends an
+  alert, and cleared history does not come back with the last reading.
+- **Power settings while an app runs** end at once when their hold time is 0,
+  and find a power plan whatever the case of its accented letters.
+- Choosing a protection preset keeps your comments in the configuration file.
+- Saving a kill list entry that was removed meanwhile gives an error instead
+  of adding it again.
+- An app limit covers an app's child processes also when both started at the
+  same moment.
+- `wtm top` fits very small windows, and process rows never get wider than the
+  window.
+- `wtm` refuses CPU lists with a missing number such as `0,,2`, and
+  percentages such as `20%%`.
 
 ## [0.46.10] - 2026-12-29
 
