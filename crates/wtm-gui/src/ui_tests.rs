@@ -1026,6 +1026,77 @@ fn arrow_keys_move_the_selection_and_delete_ends_the_process() {
 }
 
 #[test]
+fn arrow_keys_move_the_startup_selection() {
+    use eframe::egui::Key;
+    let mut d = data();
+    d.startup = Some(
+        (0..40)
+            .map(|i| StartupEntry {
+                name: format!("App {i:02}"),
+                command: format!(r"C:\Apps\{i:02}.exe"),
+                scope: StartupScope::CurrentUser,
+                source: StartupSource::Run,
+                enabled: true,
+            })
+            .collect(),
+    );
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1200.0, 400.0])
+        .build_ui_state(
+            |ui, st: &mut PickState| {
+                if views::startup(ui, &st.data, &mut st.startup, &mut st.startup_filter).is_some() {
+                    st.commands.push("command".into());
+                }
+            },
+            PickState {
+                data: d,
+                filter: String::new(),
+                service: None,
+                startup: None,
+                startup_filter: String::new(),
+                commands: Vec::new(),
+            },
+        );
+    h.run();
+    // From nothing selected to the first row; at the ends it stays put.
+    for (key, name) in [
+        (Key::ArrowDown, "App 00"),
+        (Key::ArrowUp, "App 00"),
+        (Key::ArrowDown, "App 01"),
+        (Key::PageDown, "App 11"),
+        (Key::ArrowUp, "App 10"),
+        (Key::End, "App 39"),
+        (Key::ArrowDown, "App 39"),
+    ] {
+        h.key_press(key);
+        h.run();
+        let selected = h.state().startup.as_ref().map(|e| e.name.as_str());
+        assert_eq!(selected, Some(name), "{key:?}");
+    }
+    // The table scrolled along: once in the toolbar, once in its row.
+    assert_eq!(h.query_all_by_label("App 39").count(), 2);
+    assert_eq!(h.query_all_by_label("App 00").count(), 0);
+
+    // An entry the search hides is left for the first one shown.
+    h.state_mut().startup_filter = "app 2".into();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(h.state().startup.as_ref().unwrap().name, "App 20");
+
+    // In the search field the keys belong to the text.
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.key_press(Key::Home);
+    h.run();
+    assert_eq!(h.state().startup.as_ref().unwrap().name, "App 20");
+    // Moving never switches anything.
+    assert!(h.state().commands.is_empty());
+}
+
+#[test]
 fn heat_map_shades_busy_cells_and_can_be_turned_off() {
     use crate::processes::heat_color;
     assert_eq!(heat_color(0.0), None);

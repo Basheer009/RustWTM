@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Arrow keys under Startup**: Up and Down, Page Up and Page Down, Home and
+  End move the selection, as in the process list.
+
 ### Fixed
 
 - **Scheduled tasks on a Windows that is not in English**: a disabled task was
