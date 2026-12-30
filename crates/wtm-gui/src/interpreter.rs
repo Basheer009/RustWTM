@@ -86,7 +86,10 @@ impl Kind {
             name => {
                 let version = name.strip_prefix("python")?;
                 let version = version.strip_prefix('w').unwrap_or(version);
-                let version = version.strip_suffix('t').filter(|v| !v.is_empty()).unwrap_or(version);
+                let version = version
+                    .strip_suffix('t')
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(version);
                 if !version.is_empty()
                     && !version
                         .split('.')
@@ -167,8 +170,6 @@ impl Kind {
                     | "--test-concurrency"
                     | "--test-global-setup"
                     | "--experimental-test-tag-filter"
-                    | "--config-file"
-                    | "--experimental-config-file"
                     | "--test-coverage-include"
                     | "--test-coverage-exclude"
                     | "--test-name-pattern"
@@ -304,7 +305,10 @@ fn python(args: &[String]) -> Option<String> {
             return script(Kind::Python, args.next()?);
         }
         if letters.starts_with('-') {
-            if matches!(arg.as_str(), "--version" | "--help" | "--help-env" | "--help-xoptions" | "--help-all") {
+            if matches!(
+                arg.as_str(),
+                "--version" | "--help" | "--help-env" | "--help-xoptions" | "--help-all"
+            ) {
                 return None;
             }
             if Kind::Python.takes_value(arg) {
@@ -348,8 +352,22 @@ fn java(args: &[String]) -> Option<String> {
             };
             let module = value.split('/').next()?;
             return identifier(module).and_then(label);
-        } else if matches!(arg.as_str(), "-version" | "--version" | "-help" | "-h" | "-?" | "--help" | "--help-extra" | "-X" | "--list-modules" | "--validate-modules" | "--describe-module" | "-d")
-            || arg.starts_with("--describe-module=") {
+        } else if matches!(
+            arg.as_str(),
+            "-version"
+                | "--version"
+                | "-help"
+                | "-h"
+                | "-?"
+                | "--help"
+                | "--help-extra"
+                | "-X"
+                | "--list-modules"
+                | "--validate-modules"
+                | "--describe-module"
+                | "-d"
+        ) || arg.starts_with("--describe-module=")
+        {
             return None;
         } else if Kind::Java.takes_value(arg) {
             args.next();
@@ -429,8 +447,12 @@ fn first_script(kind: Kind, args: &[String]) -> Option<String> {
         args.next_if(|a| *a == "exec");
     }
     while let Some(arg) = args.next() {
-        if kind == Kind::Node && (matches!(arg.as_str(), "-" | "--run" | "-v" | "--version" | "-h" | "--help")
-            || arg.starts_with("--run=")) {
+        if kind == Kind::Node
+            && (matches!(
+                arg.as_str(),
+                "-" | "--run" | "-v" | "--version" | "-h" | "--help"
+            ) || arg.starts_with("--run="))
+        {
             // Stdin, package tasks and informational modes have no script operand.
             return None;
         } else if kind.takes_value(arg) {
@@ -815,6 +837,13 @@ mod tests {
             ("bun.exe", r#"run "deploy secret""#),
             ("bun.exe", r#"x "tool secret""#),
             ("deno.exe", r#"task "deploy secret""#),
+            // These print something or run a package's task, not a script.
+            ("python.exe", "-V secret.py"),
+            ("python.exe", "--help secret.py"),
+            ("node.exe", "--version secret.js"),
+            ("node.exe", "--run build secret.js"),
+            ("java.exe", "-d java.base secret.jar"),
+            ("java.exe", "--describe-module=java.base secret.jar"),
             // Not an interpreter.
             ("chrome.exe", "secret.js"),
             ("pythonista.exe", "secret.py"),
@@ -847,9 +876,19 @@ mod tests {
             ("node.exe", "--title secret.js tool.js", "tool"),
             ("node.exe", "--title=secret.js tool.js", "tool"),
             ("node.exe", "--redirect_warnings sample.js tool.js", "tool"),
+            ("node.exe", "--test-global-setup setup.js tool.js", "tool"),
+            // The launcher's choice of a version, not a question for it.
+            ("py.exe", "-V:3.12 tool.py", "tool"),
+            // PowerShell 7 takes a file here, Windows PowerShell a command.
+            ("pwsh.exe", r#""C:\My Tools\tool.ps1""#, "tool"),
             ("bun.exe", "--title secret.js tool.js", "tool"),
             // These take no value here, so the script comes right after them.
             ("node.exe", "-c tool.js secret.js", "tool"),
+            (
+                "node.exe",
+                "--experimental-config-file tool.js secret.js",
+                "tool",
+            ),
             ("deno.exe", "run -r tool.ts secret.ts", "tool"),
             ("deno.exe", "run --env-file tool.ts secret.ts", "tool"),
             ("deno.exe", "run -c deno.json tool.ts secret.ts", "tool"),
