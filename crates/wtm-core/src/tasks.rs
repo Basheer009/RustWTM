@@ -17,7 +17,7 @@ impl From<wtm_sys::tasks::Task> for ScheduledTask {
     fn from(task: wtm_sys::tasks::Task) -> Self {
         Self {
             name: task.path.rsplit('\\').next().unwrap_or_default().to_owned(),
-            is_microsoft: task.path.to_ascii_lowercase().starts_with(r"\microsoft\"),
+            is_microsoft: is_microsoft(&task.path),
             path: task.path,
             state: task.state.to_owned(),
             command: task.command,
@@ -25,6 +25,10 @@ impl From<wtm_sys::tasks::Task> for ScheduledTask {
             enabled: task.enabled,
         }
     }
+}
+
+pub(crate) fn is_microsoft(path: &str) -> bool {
+    path.to_ascii_lowercase().starts_with(r"\microsoft\")
 }
 
 /// Lists scheduled tasks from Windows Task Scheduler.
@@ -69,6 +73,7 @@ mod tests {
             path: path.to_owned(),
             author: "Alice".to_owned(),
             command: r#""C:\Program Files\App\app.exe" --bg"#.to_owned(),
+            programs: vec![r"C:\Program Files\App\app.exe".to_owned()],
             state,
             enabled,
         }

@@ -284,6 +284,26 @@ pub fn extract_exe_path(cmd: &str) -> Option<String> {
     }
 }
 
+/// The file of a scheduled task's program, whose path comes without its
+/// arguments and may hold spaces without being quoted.
+fn task_program(path: &str) -> Option<String> {
+    let file = expand_env_vars(path.trim().trim_matches('"'));
+    if Path::new(&file).is_file() {
+        return Some(file);
+    }
+    // Some tasks have the whole command line in place of the path.
+    extract_exe_path(path)
+}
+
+/// Every program that is there, not only the first: a harmless one may stand
+/// in front of another.
+fn task_programs(task: &wtm_sys::tasks::Task) -> Vec<String> {
+    task.programs
+        .iter()
+        .filter_map(|p| task_program(p))
+        .collect()
+}
+
 fn find_exe_end(trimmed: &str) -> Option<usize> {
     let lower = trimmed.to_ascii_lowercase();
     let mut from = 0;
@@ -490,29 +510,30 @@ pub fn scan_risks(processes: &[ProcessInfo]) -> Vec<RiskFinding> {
     }
 
     // 3b. Non-Microsoft scheduled tasks with suspicious or unsigned executables
-    for task in tasks::list_tasks().unwrap_or_default() {
-        if task.is_microsoft {
+    for task in wtm_sys::tasks::list().unwrap_or_default() {
+        if tasks::is_microsoft(&task.path) {
             continue;
         }
-        let Some(exe) = extract_exe_path(&task.command) else {
-            continue;
-        };
-        let sig = cached_sig(&exe);
-        let name = Path::new(&exe)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| task.path.clone());
-        let (level, reason) = assess_process_risk(&name, &exe, Some(&sig));
-        if matches!(level, RiskLevel::Suspicious | RiskLevel::Unsigned) {
-            push_finding(
-                &mut findings,
-                &exe,
-                level,
-                &name,
-                &format!("Scheduled task ({}): {reason}", task.path),
-                &exe,
-                RiskOrigin::ScheduledTask { path: task.path },
-            );
+        for exe in task_programs(&task) {
+            let sig = cached_sig(&exe);
+            let name = Path::new(&exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| task.path.clone());
+            let (level, reason) = assess_process_risk(&name, &exe, Some(&sig));
+            if matches!(level, RiskLevel::Suspicious | RiskLevel::Unsigned) {
+                push_finding(
+                    &mut findings,
+                    &exe,
+                    level,
+                    &name,
+                    &format!("Scheduled task ({}): {reason}", task.path),
+                    &exe,
+                    RiskOrigin::ScheduledTask {
+                        path: task.path.clone(),
+                    },
+                );
+            }
         }
     }
 
@@ -900,6 +921,42 @@ mod tests {
         assert!(is_within(r"c:\WINDOWS\x.exe", r"C:\Windows\"));
         assert!(!is_within(r"C:\WindowsUpdate\svchost.exe", r"c:\windows"));
         assert!(!is_within(r"C:\Windows.old\svchost.exe", r"c:\windows"));
+    }
+
+    #[test]
+    fn every_program_of_a_task_is_checked() {
+        let dir = std::env::temp_dir().join(format!("RustWTM task test {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"").unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (first, script) = (file("first one.exe"), file("then this.cmd"));
+        let task = wtm_sys::tasks::Task {
+            path: r"\Test".to_owned(),
+            author: String::new(),
+            command: format!("COM handler; {first}; {script}"),
+            programs: vec![
+                first.clone(),
+                dir.join("missing.exe").to_string_lossy().into_owned(),
+                format!("\"{script}\""),
+                script.clone(),
+                format!("{first} /quiet"),
+                r"%SystemRoot%\explorer.exe".to_owned(),
+            ],
+            state: "Ready",
+            enabled: true,
+        };
+        let found = task_programs(&task);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            found[..4],
+            [first.clone(), script.clone(), script, first],
+            "{found:?}"
+        );
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(!found[4].contains('%'), "{found:?}");
     }
 
     #[test]

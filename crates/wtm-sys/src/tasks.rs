@@ -28,6 +28,9 @@ pub struct Task {
     /// The programs it starts with their arguments; `COM handler` for one
     /// that runs inside Windows.
     pub command: String,
+    /// The path of each program it starts, as the task has it: without the
+    /// arguments, maybe in quotes or with environment variables.
+    pub programs: Vec<String>,
     /// `Ready`, `Running`, `Queued`, `Disabled` or `Unknown`, in every
     /// language of Windows.
     pub state: &'static str,
@@ -121,10 +124,12 @@ fn read(task: &IRegisteredTask) -> Result<Task> {
     unsafe {
         // A task whose definition can't be read can still be switched.
         let definition = task.Definition().ok();
+        let actions = definition.as_ref().map(actions).unwrap_or_default();
         Ok(Task {
             path: task.Path()?.to_string(),
             author: definition.as_ref().map(author).unwrap_or_default(),
-            command: definition.as_ref().map(command).unwrap_or_default(),
+            command: command(&actions),
+            programs: programs(actions),
             state: state_name(task.State()?),
             enabled: task.Enabled()?.as_bool(),
         })
@@ -142,21 +147,48 @@ fn author(definition: &ITaskDefinition) -> String {
     author.to_string()
 }
 
-fn command(definition: &ITaskDefinition) -> String {
-    let mut commands = Vec::new();
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Program { path: String, arguments: String },
+    ComHandler,
+}
+
+fn command(actions: &[Action]) -> String {
+    let commands: Vec<String> = actions
+        .iter()
+        .map(|action| match action {
+            Action::Program { path, arguments } => format!("{path} {arguments}").trim().to_owned(),
+            Action::ComHandler => "COM handler".to_owned(),
+        })
+        .collect();
+    commands.join("; ")
+}
+
+fn programs(actions: Vec<Action>) -> Vec<String> {
+    actions
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Program { path, .. } => Some(path),
+            Action::ComHandler => None,
+        })
+        .collect()
+}
+
+fn actions(definition: &ITaskDefinition) -> Vec<Action> {
+    let mut found = Vec::new();
     // SAFETY: plain COM getters on live interfaces, into a writable count;
     // the collection counts from one.
     unsafe {
         if let Ok(actions) = definition.Actions() {
             let mut count = 0;
             let _ = actions.Count(&mut count);
-            commands.extend((1..=count).filter_map(|i| action(&actions.get_Item(i).ok()?)));
+            found.extend((1..=count).filter_map(|i| action(&actions.get_Item(i).ok()?)));
         }
     }
-    commands.join("; ")
+    found
 }
 
-fn action(action: &IAction) -> Option<String> {
+fn action(action: &IAction) -> Option<Action> {
     let mut kind = TASK_ACTION_TYPE::default();
     // SAFETY: plain COM getters on live interfaces, into owned values.
     unsafe {
@@ -167,9 +199,12 @@ fn action(action: &IAction) -> Option<String> {
                 let (mut path, mut arguments) = (BSTR::new(), BSTR::new());
                 exec.Path(&mut path).ok()?;
                 let _ = exec.Arguments(&mut arguments);
-                Some(format!("{path} {arguments}").trim().to_owned())
+                Some(Action::Program {
+                    path: path.to_string(),
+                    arguments: arguments.to_string(),
+                })
             }
-            TASK_ACTION_COM_HANDLER => Some("COM handler".to_owned()),
+            TASK_ACTION_COM_HANDLER => Some(Action::ComHandler),
             // E-mails and messages, which Windows no longer sends or shows.
             _ => None,
         }
@@ -198,6 +233,24 @@ mod tests {
         assert_eq!(state_name(TASK_STATE_RUNNING), "Running");
         assert_eq!(state_name(TASK_STATE(0)), "Unknown");
         assert_eq!(state_name(TASK_STATE(99)), "Unknown");
+    }
+
+    #[test]
+    fn every_program_of_a_task_is_kept() {
+        let program = |path: &str, arguments: &str| Action::Program {
+            path: path.to_owned(),
+            arguments: arguments.to_owned(),
+        };
+        let actions = vec![
+            Action::ComHandler,
+            program(r"C:\My App\a.exe", ""),
+            program("b.exe", "/x; y"),
+        ];
+        assert_eq!(
+            command(&actions),
+            r"COM handler; C:\My App\a.exe; b.exe /x; y"
+        );
+        assert_eq!(programs(actions), [r"C:\My App\a.exe", "b.exe"]);
     }
 
     #[test]
