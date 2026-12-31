@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-31
+
+[Release scope and validation](docs/0.47.1-review.md)
+
 ### Added
 
 - **Arrow keys under Startup**: Up and Down, Page Up and Page Down, Home and
