@@ -1457,6 +1457,18 @@ pub fn startup(
     marks.pinned_first(&mut rows, |e| startup_key(e));
     let mut marks_changed = false;
 
+    let mut scroll_to = None;
+    if let Some(step) = crate::processes::list_step(ui) {
+        let current = selected.as_ref().and_then(|s| {
+            rows.iter()
+                .position(|e| e.name == s.name && e.scope == s.scope && e.source == s.source)
+        });
+        scroll_to = step.target(current, rows.len());
+        if let Some(row) = scroll_to {
+            *selected = Some(rows[row].clone());
+        }
+    }
+
     if let Some(entry) = selected.as_ref().and_then(|selected| {
         rows.iter().copied().find(|entry| {
             entry.name == selected.name
@@ -1528,7 +1540,11 @@ pub fn startup(
     );
     let min_width = widths.iter().sum::<f32>() + 200.0;
     crate::theme::table_panel(ui, "startup", min_width, |ui| {
-        crate::theme::table(ui)
+        let mut table = crate::theme::table(ui);
+        if let Some(row) = scroll_to {
+            table = table.scroll_to_row(row, None);
+        }
+        table
             .id_salt(if compact {
                 "startup_table_compact"
             } else {

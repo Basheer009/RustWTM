@@ -1572,11 +1572,63 @@ const NARROW_NAME: f32 = 180.0;
 const NAME_SHARE: f32 = 0.28;
 const NAME_MAX: f32 = 540.0;
 
-#[derive(Clone, Copy)]
-enum Step {
+/// A move of a list's selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
     By(isize),
     First,
     Last,
+}
+
+impl Step {
+    /// The move whose key was pressed this frame.
+    fn read(i: &egui::InputState) -> Option<Self> {
+        let m = i.modifiers;
+        if m.ctrl || m.alt || m.command {
+            return None;
+        }
+        [
+            (egui::Key::ArrowUp, Self::By(-1)),
+            (egui::Key::ArrowDown, Self::By(1)),
+            (egui::Key::PageUp, Self::By(-PAGE)),
+            (egui::Key::PageDown, Self::By(PAGE)),
+            (egui::Key::Home, Self::First),
+            (egui::Key::End, Self::Last),
+        ]
+        .into_iter()
+        .find(|(key, _)| i.key_pressed(*key))
+        .map(|(_, step)| step)
+    }
+
+    /// The row it leads to from `current` in a list of `len` rows; `None`
+    /// when the selection stays where it is.
+    pub fn target(self, current: Option<usize>, len: usize) -> Option<usize> {
+        let last = len.checked_sub(1)?;
+        let next = match (current, self) {
+            (_, Self::First) => 0,
+            (_, Self::Last) => last,
+            (Some(i), Self::By(delta)) => i.saturating_add_signed(delta).min(last),
+            (None, _) => 0,
+        };
+        (current != Some(next)).then_some(next)
+    }
+}
+
+/// Whether a list gets the keys: not while a text field (the search), a menu
+/// or a dialog has the keyboard.
+fn list_has_keyboard(ctx: &egui::Context) -> bool {
+    !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer().is_none())
+}
+
+/// The move asked for with Up/Down, Page Up/Down or Home/End, for a page's
+/// only list.
+pub fn list_step(ui: &Ui) -> Option<Step> {
+    if !list_has_keyboard(ui.ctx()) {
+        return None;
+    }
+    ui.input(Step::read)
 }
 
 #[derive(Clone, Copy)]
@@ -1621,17 +1673,6 @@ impl ListKeys {
         let m = i.modifiers;
         let plain = !m.ctrl && !m.alt && !m.command;
         let pressed = |key| i.key_pressed(key);
-        let step = [
-            (egui::Key::ArrowUp, Step::By(-1)),
-            (egui::Key::ArrowDown, Step::By(1)),
-            (egui::Key::PageUp, Step::By(-PAGE)),
-            (egui::Key::PageDown, Step::By(PAGE)),
-            (egui::Key::Home, Step::First),
-            (egui::Key::End, Step::Last),
-        ]
-        .into_iter()
-        .find(|(key, _)| plain && pressed(*key))
-        .map(|(_, step)| step);
         let end = if plain && pressed(egui::Key::Delete) {
             Some(if m.shift { End::Now } else { End::Ask })
         } else if m.alt && !m.ctrl && !m.shift && pressed(egui::Key::E) {
@@ -1640,7 +1681,7 @@ impl ListKeys {
             None
         };
         let mut keys = Self {
-            step,
+            step: Step::read(i),
             extend: m.shift,
             all: m.command && !m.alt && !m.shift && pressed(egui::Key::A),
             end,
@@ -1723,10 +1764,7 @@ impl ProcessView {
     ///   with it.
     fn keyboard(&mut self, ui: &Ui, rows: &[Row], all: &[ProcessInfo], intents: &mut Vec<Intent>) {
         let ctx = ui.ctx();
-        if ctx.text_edit_focused()
-            || egui::Popup::is_any_open(ctx)
-            || ctx.memory(|m| m.top_modal_layer().is_some())
-        {
+        if !list_has_keyboard(ctx) {
             return;
         }
         let keys = ui.input(ListKeys::read);
@@ -1747,14 +1785,7 @@ impl ProcessView {
         };
         let procs = process_rows(rows, all);
         let current = self.position_in(&procs);
-        let last = procs.len().saturating_sub(1);
-        let next = match (current, step) {
-            (_, Step::First) => 0,
-            (_, Step::Last) => last,
-            (Some(i), Step::By(delta)) => i.saturating_add_signed(delta).min(last),
-            (None, _) => 0,
-        };
-        if !procs.is_empty() && current != Some(next) {
+        if let Some(next) = step.target(current, procs.len()) {
             let shift = egui::Modifiers {
                 shift: keys.extend,
                 ..Default::default()
