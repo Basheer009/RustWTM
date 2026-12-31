@@ -2311,9 +2311,13 @@ impl eframe::App for App {
                     },
                     Tab::Services => {
                         let mut command = service_bar(ui, &data, state.selected_service.as_deref());
-                        if let Some(service) =
-                            views::services(ui, &data, &mut state.services_filter, &mut command)
-                        {
+                        if let Some(service) = views::services(
+                            ui,
+                            &data,
+                            state.selected_service.as_deref(),
+                            &mut state.services_filter,
+                            &mut command,
+                        ) {
                             state.selected_service = Some(service.name);
                         }
                         match command {

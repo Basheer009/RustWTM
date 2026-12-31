@@ -699,9 +699,11 @@ pub fn show_every_service_state(ctx: &egui::Context) {
 }
 
 /// Returns the service the user right-clicked or clicked, if any.
+/// The service named `selected` is highlighted. Returns the one picked now.
 pub fn services(
     ui: &mut Ui,
     data: &Data,
+    selected: Option<&str>,
     filter: &mut String,
     command: &mut Option<UiCommand>,
 ) -> Option<wtm_core::ServiceEntry> {
@@ -779,6 +781,13 @@ pub fn services(
     }
     marks.pinned_first(&mut rows, |s| s.name.clone());
 
+    let scroll_to = crate::processes::list_step(ui).and_then(|step| {
+        let current = rows.iter().position(|s| Some(s.name.as_str()) == selected);
+        step.target(current, rows.len())
+    });
+    let mut picked = scroll_to.map(|row| rows[row].clone());
+    let selected = scroll_to.map(|row| rows[row].name.as_str()).or(selected);
+
     ui.weak(crate::i18n::format(
         "{0} of {1} services",
         &[rows.len().to_string(), list.len().to_string()],
@@ -795,7 +804,6 @@ pub fn services(
         }
         return None;
     }
-    let mut clicked = None;
     let mut marks_changed = false;
     let row_height = ui.spacing().interact_size.y;
     ui.style_mut().interaction.selectable_labels = false;
@@ -813,7 +821,11 @@ pub fn services(
     );
     let min_width = widths.iter().sum::<f32>() + 120.0;
     crate::theme::table_panel(ui, "services", min_width, |ui| {
-        crate::theme::table(ui)
+        let mut table = crate::theme::table(ui);
+        if let Some(row) = scroll_to {
+            table = table.scroll_to_row(row, None);
+        }
+        table
             .id_salt(if compact {
                 "services_table_compact"
             } else {
@@ -853,6 +865,7 @@ pub fn services(
             .body(|body| {
                 body.rows(row_height, rows.len(), |mut row| {
                     let s = rows[row.index()];
+                    row.set_selected(Some(s.name.as_str()) == selected);
                     row.col(|ui| {
                         crate::theme::table_cell(ui, |ui| {
                             marks.name(ui, &s.name, &s.name);
@@ -902,7 +915,7 @@ pub fn services(
                     });
                     let response = row.response();
                     if response.clicked() || response.secondary_clicked() {
-                        clicked = Some(s.clone());
+                        picked = Some(s.clone());
                     }
                     menu(&response, ("service", &s.name), |ui| {
                         ui.strong(&s.display_name);
@@ -928,7 +941,7 @@ pub fn services(
     if marks.editor(ui, "services") || marks_changed {
         marks.store(ui, "services");
     }
-    clicked
+    picked
 }
 
 pub struct HistoryView {
@@ -936,7 +949,14 @@ pub struct HistoryView {
     pub selected: Option<String>,
     /// Set when the user asks to limit an app: (name, suggested cores).
     pub limit_request: Option<(String, f32)>,
+    /// When the keys last moved the selection, until its usage is asked for.
+    pub moved_at: Option<f64>,
 }
+
+/// How long the selection rests, in seconds, before the usage of the app the
+/// keys led to is asked for. A held key passes many apps, and the service
+/// reads the whole period again for each request.
+const KEYS_REST: f64 = 0.25;
 
 impl Default for HistoryView {
     fn default() -> Self {
@@ -944,6 +964,7 @@ impl Default for HistoryView {
             hours: 24,
             selected: None,
             limit_request: None,
+            moved_at: None,
         }
     }
 }
@@ -1042,6 +1063,20 @@ pub fn app_history(ui: &mut Ui, data: &Data, view: &mut HistoryView) -> bool {
         _ => text(&finding(a), &finding(b)),
     });
 
+    let now = ui.input(|i| i.time);
+    let mut scroll_to = None;
+    if let Some(step) = crate::processes::list_step(ui) {
+        let current = view
+            .selected
+            .as_ref()
+            .and_then(|app| rows.iter().position(|s| s.app == *app));
+        scroll_to = step.target(current, rows.len());
+        if let Some(row) = scroll_to {
+            view.selected = Some(rows[row].app.clone());
+            view.moved_at = Some(now);
+        }
+    }
+
     let chart_height = if view.selected.is_some() {
         (ui.available_height() * 0.5).clamp(110.0, 230.0)
     } else {
@@ -1076,6 +1111,9 @@ pub fn app_history(ui: &mut Ui, data: &Data, view: &mut HistoryView) -> bool {
                     .sense(egui::Sense::click())
                     .cell_layout(Layout::left_to_right(Align::Center))
                     .column(Column::initial(160.0).clip(true));
+                if let Some(row) = scroll_to {
+                    table = table.scroll_to_row(row, None);
+                }
                 for width in &widths {
                     table = table.column(Column::initial(*width));
                 }
@@ -1258,6 +1296,16 @@ pub fn app_history(ui: &mut Ui, data: &Data, view: &mut HistoryView) -> bool {
             _ => {
                 crate::theme::loading(ui, crate::i18n::tr("Loading the usage of this app…"));
             }
+        }
+    }
+    if let Some(moved_at) = view.moved_at {
+        let rest = moved_at + KEYS_REST - now;
+        if rest > 0.0 && !changed {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(rest));
+        } else {
+            view.moved_at = None;
+            changed = true;
         }
     }
     changed
@@ -1774,7 +1822,7 @@ mod tests {
                         network(ui, &data, &mut String::new(), None);
                     }
                     "Startup" => {
-                        services(ui, &data, &mut String::new(), &mut None);
+                        services(ui, &data, None, &mut String::new(), &mut None);
                     }
                     _ => {
                         startup(ui, &data, &mut None, &mut String::new());

@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Arrow keys under Services, App history and Installed apps**: Up and Down,
+  Page Up and Page Down, Home and End move the selection, as under Startup.
+  App history loads the usage of the app you stop at. Services now highlights
+  the selected row.
+
 ## [0.47.1] - 2026-12-31
 
 [Release scope and validation](docs/0.47.1-review.md)

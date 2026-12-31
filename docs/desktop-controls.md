@@ -43,9 +43,11 @@ Startup combines name, command-line, account-scope and registration-source searc
 with All apps, Enabled and Disabled filters. Ctrl+F focuses search, Escape clears
 its text and Clear filters resets both text and status after an empty result.
 The selected-entry action toolbar follows the visible rows and current backend
-state. Under Startup, Up and Down, Page Up and Page Down, Home and End move the
-selection unless a text field, menu or dialog has the keyboard. Counts show the
-visible share of registered entries while filtering.
+state. Under Startup, Services, App history and Installed apps, Up and Down, Page
+Up and Page Down, Home and End move the selection unless a text field, menu or
+dialog has the keyboard. App history asks for the usage of an app once the
+selection rests on it. Counts show the visible share of registered entries while
+filtering.
 Service filters describe runtime state and do not classify a publisher from a name
 or installation path.
 

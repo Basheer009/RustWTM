@@ -1099,6 +1099,140 @@ fn arrow_keys_move_the_startup_selection() {
 }
 
 #[test]
+fn arrow_keys_move_the_services_selection() {
+    use eframe::egui::Key;
+    let mut d = data();
+    d.services = Some(Ok((0..40)
+        .map(|i| wtm_core::ServiceEntry {
+            name: format!("svc{i:02}"),
+            display_name: format!("Service {i:02}"),
+            ..data().services.unwrap().unwrap()[0].clone()
+        })
+        .collect()));
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1200.0, 400.0])
+        .build_ui_state(
+            |ui, st: &mut PickState| {
+                let selected = st.service.as_ref().map(|s| s.name.clone());
+                let mut command = None;
+                if let Some(s) = views::services(
+                    ui,
+                    &st.data,
+                    selected.as_deref(),
+                    &mut st.filter,
+                    &mut command,
+                ) {
+                    st.service = Some(s);
+                }
+                if command.is_some() {
+                    st.commands.push("command".into());
+                }
+            },
+            PickState {
+                data: d,
+                filter: String::new(),
+                service: None,
+                startup: None,
+                startup_filter: String::new(),
+                commands: Vec::new(),
+            },
+        );
+    h.run();
+    for (key, name) in [
+        (Key::ArrowDown, "svc00"),
+        (Key::ArrowUp, "svc00"),
+        (Key::ArrowDown, "svc01"),
+        (Key::PageDown, "svc11"),
+        (Key::ArrowUp, "svc10"),
+        (Key::End, "svc39"),
+        (Key::ArrowDown, "svc39"),
+    ] {
+        h.key_press(key);
+        h.run();
+        let selected = h.state().service.as_ref().map(|s| s.name.as_str());
+        assert_eq!(selected, Some(name), "{key:?}");
+    }
+    // The table scrolled along.
+    let row = h.get_by_label("svc39").rect();
+    assert!(row.max.y <= 400.0, "the row must be in view: {row:?}");
+    assert!(h.query_by_label("svc00").is_none());
+
+    // A click is where the keys go on from.
+    h.get_by_label("svc38").click();
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(h.state().service.as_ref().unwrap().name, "svc37");
+
+    // In the search field the keys belong to the text.
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run();
+    h.key_press(Key::Home);
+    h.run();
+    assert_eq!(h.state().service.as_ref().unwrap().name, "svc37");
+    // Moving never starts or stops anything.
+    assert!(h.state().commands.is_empty());
+}
+
+#[test]
+fn arrow_keys_move_the_app_history_selection_and_load_it_once_at_rest() {
+    use eframe::egui::Key;
+    let mut d = data();
+    let (stats, _) = d.app_history.take().unwrap().unwrap();
+    d.app_history = Some(Ok((
+        (0..40)
+            .map(|i| wtm_policy::AppStats {
+                app: format!("app{i:02}.exe"),
+                // The table starts with the busiest app.
+                cpu_avg: 50.0 - i as f32,
+                ..stats[0].clone()
+            })
+            .collect(),
+        Vec::new(),
+    )));
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1500.0, 600.0])
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, st: &mut (Data, views::HistoryView, Vec<String>)| {
+                if views::app_history(ui, &st.0, &mut st.1) {
+                    st.2.push(st.1.selected.clone().unwrap_or_default());
+                }
+            },
+            (d, views::HistoryView::default(), Vec::new()),
+        );
+    h.run_steps(2);
+    for (key, name) in [
+        (Key::ArrowDown, "app00.exe"),
+        (Key::ArrowDown, "app01.exe"),
+        (Key::PageDown, "app11.exe"),
+        (Key::ArrowUp, "app10.exe"),
+        (Key::End, "app39.exe"),
+    ] {
+        h.key_press(key);
+        h.step();
+        assert_eq!(h.state().1.selected.as_deref(), Some(name), "{key:?}");
+    }
+    // Nothing is asked for on the way, then only the app it stopped at.
+    assert!(h.state().2.is_empty(), "{:?}", h.state().2);
+    h.run_steps(20);
+    assert_eq!(h.state().2, ["app39.exe"]);
+
+    // The last row is in view above the usage of the app.
+    let row = h.get_by_label("app39.exe").rect();
+    let usage = h.get_by_label("Limit app39.exe…").rect();
+    assert!(row.max.y <= usage.min.y, "{row:?} {usage:?}");
+    assert!(h.query_by_label("app00.exe").is_none());
+
+    // A click asks at once, and only once.
+    h.get_by_label("app38.exe").click();
+    h.run_steps(20);
+    assert_eq!(h.state().2, ["app39.exe", "app38.exe"]);
+}
+
+#[test]
 fn heat_map_shades_busy_cells_and_can_be_turned_off() {
     use crate::processes::heat_color;
     assert_eq!(heat_color(0.0), None);
@@ -1677,7 +1811,7 @@ fn services_can_be_pinned_and_annotated_and_found_by_their_note() {
         .with_size([1200.0, 700.0])
         .build_ui_state(
             |ui, filter: &mut String| {
-                let _ = views::services(ui, &d, filter, &mut None);
+                let _ = views::services(ui, &d, None, filter, &mut None);
             },
             String::new(),
         );
@@ -1870,7 +2004,7 @@ fn services_and_startup_views_select_and_toggle() {
                 // Two independent areas so neither table hides the other.
                 ui.columns(2, |cols| {
                     if let Some(s) =
-                        views::services(&mut cols[0], &st.data, &mut st.filter, &mut None)
+                        views::services(&mut cols[0], &st.data, None, &mut st.filter, &mut None)
                     {
                         st.service = Some(s);
                     }
@@ -2255,7 +2389,7 @@ fn views_show_alternative_states() {
             ui.columns(3, |cols| {
                 views::users(&mut cols[0], &d);
                 let _ = views::network(&mut cols[0], &d, &mut filter, None);
-                let _ = views::services(&mut cols[1], &d, &mut services_filter, &mut None);
+                let _ = views::services(&mut cols[1], &d, None, &mut services_filter, &mut None);
                 if let Some(c) = views::startup(&mut cols[1], &d, &mut startup, &mut startup_filter)
                 {
                     command = Some(c);
@@ -2287,7 +2421,7 @@ fn views_show_alternative_states() {
     d.services = Some(Err("services failed".into()));
     let mut h = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
         views::users(ui, &d);
-        let _ = views::services(ui, &d, &mut String::new(), &mut None);
+        let _ = views::services(ui, &d, None, &mut String::new(), &mut None);
     });
     h.run_steps(2);
     assert!(h.query_by_label("sessions failed").is_some());
@@ -2309,7 +2443,7 @@ fn every_table_sorts_by_every_column() {
                 let _ = views::network(ui, &d, &mut String::new(), None);
             });
             ui.push_id("s", |ui| {
-                views::services(ui, &d, &mut String::new(), &mut None)
+                views::services(ui, &d, None, &mut String::new(), &mut None)
             });
             ui.push_id("st", |ui| {
                 views::startup(ui, &d, &mut selected, &mut startup_filter)
@@ -2810,7 +2944,7 @@ fn table_searches_clear_and_explain_an_empty_result() {
             |ui, pages: &mut Pages| {
                 ui.columns(3, |cols| {
                     let _ = views::network(&mut cols[0], &d, &mut pages.network, None);
-                    let _ = views::services(&mut cols[1], &d, &mut pages.services, &mut None);
+                    let _ = views::services(&mut cols[1], &d, None, &mut pages.services, &mut None);
                     crate::ports_tab::ports_tab(
                         &mut cols[2],
                         &d,
@@ -2874,7 +3008,7 @@ fn table_searches_clear_and_explain_an_empty_result() {
                 &mut pages.network,
                 Some(&ProcessRef::from(&proc(100, 4, "alpha.exe", 0.0))),
             );
-            let _ = views::services(ui, &d, &mut pages.services, &mut None);
+            let _ = views::services(ui, &d, None, &mut pages.services, &mut None);
             crate::ports_tab::ports_tab(ui, &d, &mut pages.ports, &mut Vec::new());
         });
     h.run_steps(2);
