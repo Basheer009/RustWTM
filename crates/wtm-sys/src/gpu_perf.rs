@@ -4,10 +4,10 @@
 //! administrator rights are needed and nothing is changed.
 
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTER_PERFDATACAPS, D3DKMT_CLOSEADAPTER,
-    D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter,
-    D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERPERFDATA,
-    KMTQAITYPE_ADAPTERPERFDATA_CAPS, KMTQUERYADAPTERINFOTYPE,
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTER_PERFDATACAPS, D3DKMT_ADAPTERADDRESS,
+    D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter,
+    D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERADDRESS,
+    KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERPERFDATA_CAPS, KMTQUERYADAPTERINFOTYPE,
 };
 use windows::Win32::Foundation::LUID;
 
@@ -79,9 +79,8 @@ fn query<T>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE, out: &mut T) -> bool {
     unsafe { D3DKMTQueryAdapterInfo(&mut q) }.is_ok()
 }
 
-/// The state of the GPU with this LUID, or `None` when its driver does not
-/// report one (older drivers, software adapters).
-pub fn read(luid: &str) -> Option<GpuPerf> {
+/// Runs `ask` with the GPU with this LUID opened.
+fn with_adapter<T>(luid: &str, ask: impl FnOnce(u32) -> T) -> Option<T> {
     let (high, low) = parse_luid(luid)?;
     let mut open = D3DKMT_OPENADAPTERFROMLUID {
         AdapterLuid: LUID {
@@ -92,16 +91,44 @@ pub fn read(luid: &str) -> Option<GpuPerf> {
     };
     // SAFETY: `open` is a valid, writable request.
     unsafe { D3DKMTOpenAdapterFromLuid(&mut open) }.ok().ok()?;
-    let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
-    let mut caps = D3DKMT_ADAPTER_PERFDATACAPS::default();
-    let read = query(open.hAdapter, KMTQAITYPE_ADAPTERPERFDATA, &mut perf);
-    let has_caps = read && query(open.hAdapter, KMTQAITYPE_ADAPTERPERFDATA_CAPS, &mut caps);
+    let answer = ask(open.hAdapter);
     let close = D3DKMT_CLOSEADAPTER {
         hAdapter: open.hAdapter,
     };
     // SAFETY: closes the handle opened above, once.
     let _ = unsafe { D3DKMTCloseAdapter(&close) };
-    read.then(|| decode(&perf, has_caps.then_some(&caps)))
+    Some(answer)
+}
+
+/// The state of the GPU with this LUID, or `None` when its driver does not
+/// report one (older drivers, software adapters).
+pub fn read(luid: &str) -> Option<GpuPerf> {
+    with_adapter(luid, |adapter| {
+        let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
+        let mut caps = D3DKMT_ADAPTER_PERFDATACAPS::default();
+        let read = query(adapter, KMTQAITYPE_ADAPTERPERFDATA, &mut perf);
+        let has_caps = read && query(adapter, KMTQAITYPE_ADAPTERPERFDATA_CAPS, &mut caps);
+        read.then(|| decode(&perf, has_caps.then_some(&caps)))
+    })?
+}
+
+/// Where a card is plugged in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PciAddress {
+    pub bus: u32,
+    pub device: u32,
+    pub function: u32,
+}
+
+pub(crate) fn pci_address(luid: &str) -> Option<PciAddress> {
+    with_adapter(luid, |adapter| {
+        let mut at = D3DKMT_ADAPTERADDRESS::default();
+        query(adapter, KMTQAITYPE_ADAPTERADDRESS, &mut at).then_some(PciAddress {
+            bus: at.BusNumber,
+            device: at.DeviceNumber,
+            function: at.FunctionNumber,
+        })
+    })?
 }
 
 #[cfg(test)]

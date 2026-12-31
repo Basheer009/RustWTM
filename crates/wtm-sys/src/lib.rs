@@ -39,6 +39,7 @@ pub mod net_info;
 pub mod nettrace;
 mod ntapi;
 pub mod nvme_health;
+mod nvml;
 pub mod packages;
 pub mod physical_disk;
 pub mod pipe;

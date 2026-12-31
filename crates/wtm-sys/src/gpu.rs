@@ -76,6 +76,7 @@ pub struct GpuSampler {
     /// engine, often thousands.
     reader: ArrayReader,
     totals: Totals,
+    compute: crate::nvml::ComputeLoad,
 }
 
 impl std::fmt::Debug for GpuSampler {
@@ -113,6 +114,7 @@ impl GpuSampler {
             adapter_shared: None,
             reader: ArrayReader::default(),
             totals: Totals::default(),
+            compute: crate::nvml::ComputeLoad::default(),
         };
         // SAFETY: valid query; static, NUL-terminated counter paths.
         unsafe {
@@ -205,6 +207,7 @@ impl GpuSampler {
                 });
             });
         }
+        self.compute.add(&mut out);
         Ok(out)
     }
 }
@@ -800,6 +803,7 @@ mod tests {
             adapter_shared: None,
             reader: ArrayReader::default(),
             totals: Totals::default(),
+            compute: crate::nvml::ComputeLoad::default(),
         };
         assert_eq!(format!("{s:?}"), "GpuSampler");
         // Null handles: skip Drop so no close is attempted.
@@ -894,6 +898,22 @@ pub fn adapters() -> Result<Vec<Adapter>> {
     Ok(all)
 }
 
+/// NVIDIA cards that only compute, by LUID, and where they are plugged in.
+pub(crate) fn nvidia_compute_cards() -> Vec<(String, crate::gpu_perf::PciAddress)> {
+    let Ok(graphics) = graphics_adapters() else {
+        return Vec::new();
+    };
+    compute::adapters()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.vendor_id == compute::NVIDIA && graphics.iter().all(|g| g.luid != c.luid))
+        .filter_map(|c| {
+            let address = crate::gpu_perf::pci_address(&c.luid)?;
+            Some((c.luid, address))
+        })
+        .collect()
+}
+
 fn graphics_adapters() -> Result<Vec<Adapter>> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
@@ -949,7 +969,7 @@ mod compute {
 
     /// `DXCORE_HARDWARE_TYPE_ATTRIBUTE_GPU`, known since Windows 11 24H2.
     const TYPE_GPU: GUID = GUID::from_u128(0xb69eb219_3ded_4464_979f_a00bd4687006);
-    const NVIDIA: u32 = 0x10de;
+    pub(super) const NVIDIA: u32 = 0x10de;
 
     type CreateFactory =
         unsafe extern "system" fn(*const GUID, *mut *mut core::ffi::c_void) -> HRESULT;
