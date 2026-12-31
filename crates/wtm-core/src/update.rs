@@ -17,7 +17,8 @@ pub type Version = (u32, u32, u32);
 
 /// `0.7.0` or `v0.7.0`; pre-release suffixes (`-rc1`) are ignored.
 pub fn parse_version(s: &str) -> Option<Version> {
-    let s = s.trim().trim_start_matches(['v', 'V']);
+    let s = s.trim();
+    let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
     let core = s.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u32>().ok());
     let v = (
@@ -104,8 +105,8 @@ fn parse_release_for(json: &[u8], suffix: &str) -> Result<Release, String> {
     let msi = r
         .assets
         .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(suffix))
-        .and_then(|a| {
+        .filter(|a| a.name.to_ascii_lowercase().ends_with(suffix))
+        .find_map(|a| {
             Some((
                 a.browser_download_url.clone(),
                 url(&format!("{}.sha256", a.name))?,
@@ -354,7 +355,11 @@ impl Outcome {
     /// the file is the user's to write, so only these are believed.
     pub fn parse(line: &str) -> Option<(Version, Self)> {
         let mut words = line.split_whitespace();
-        let version = parse_version(words.next()?)?;
+        let tag = words.next()?;
+        let version = parse_version(tag)?;
+        if tag != format!("{}.{}.{}", version.0, version.1, version.2) {
+            return None;
+        }
         let outcome = match (words.next()?, words.next()) {
             ("exit", Some(code)) => Self::of_exit(code.parse().ok()?),
             ("cancelled", None) => Self::Cancelled,

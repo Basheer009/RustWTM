@@ -65,7 +65,15 @@ impl Endpoint {
                 .try_exists()
                 .map_err(|_| "Docker configuration is unreadable")?
         {
-            json_file(&home.join("config.json"))?
+            let config = json_file(&home.join("config.json"))?;
+            if !config.is_object()
+                || config
+                    .get("currentContext")
+                    .is_some_and(|v| !v.is_string() && !v.is_null())
+            {
+                return Err("Invalid Docker context configuration".into());
+            }
+            config
         } else {
             Value::Null
         };
@@ -624,7 +632,21 @@ impl Sampler {
             .and_then(|b| {
                 serde_json::from_slice::<Value>(&b)
                     .ok()
-                    .filter(Value::is_object)
+                    .filter(|v| {
+                        v.get("id")
+                            .is_none_or(|id| id.as_str() == Some(c.id.as_str()))
+                    })
+                    .filter(|v| {
+                        [
+                            "cpu_stats",
+                            "memory_stats",
+                            "networks",
+                            "blkio_stats",
+                            "storage_stats",
+                        ]
+                        .iter()
+                        .any(|key| v[*key].is_object())
+                    })
                     .ok_or_else(|| "Invalid Docker statistics".into())
             }) {
                 Ok(value) => {
@@ -653,6 +675,13 @@ impl Sampler {
                     512 * 1024,
                 )?)
                 .map_err(|_| "Invalid Docker container details")?;
+                if !value.is_object()
+                    || value
+                        .get("Id")
+                        .is_some_and(|actual| actual.as_str() != Some(id))
+                {
+                    return Err("Invalid Docker container details".into());
+                }
                 let tty = value["Config"]["Tty"].as_bool().unwrap_or(false);
                 let logs = if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     Err("Monitoring stopped".into())
@@ -714,13 +743,14 @@ impl Sampler {
             .collect();
         let read = disk_counters(v, "read", "/storage_stats/read_size_bytes");
         let write = disk_counters(v, "write", "/storage_stats/write_size_bytes");
-        let usage = number(v, "/memory_stats/usage")
-            .or_else(|| number(v, "/memory_stats/privateworkingset"));
+        let usage = number(v, "/memory_stats/usage");
         let cache = number(v, "/memory_stats/stats/total_inactive_file")
             .or_else(|| number(v, "/memory_stats/stats/inactive_file"))
             .unwrap_or(0);
         let mut m = Metrics {
-            memory: usage.map(|n| if cache < n { n - cache } else { n }),
+            memory: usage
+                .map(|n| if cache < n { n - cache } else { n })
+                .or_else(|| number(v, "/memory_stats/privateworkingset")),
             limit: number(v, "/memory_stats/limit").filter(|n| *n > 0),
             measured: Some(now),
             ..Metrics::default()
@@ -751,6 +781,7 @@ impl Sampler {
                         .filter(|n| n.is_finite());
                     m.cpu_cores = m.cpu.map(|_| cores);
                 } else if system.is_none()
+                    && old.system.is_none()
                     && let Some(cores) = number(v, "/num_procs").filter(|n| *n > 0)
                 {
                     m.cpu = cpu

@@ -107,10 +107,9 @@ pub fn live_parent<'a>(
     p: &ProcessInfo,
     by_pid: &HashMap<u32, &'a ProcessInfo>,
 ) -> Option<&'a ProcessInfo> {
-    by_pid
-        .get(&p.parent_pid)
-        .copied()
-        .filter(|parent| parent.pid != p.pid && parent.create_time <= p.create_time)
+    by_pid.get(&p.parent_pid).copied().filter(|parent| {
+        parent.pid != 0 && parent.pid != p.pid && parent.create_time <= p.create_time
+    })
 }
 
 /// An image name that hashes and compares like its `to_lowercase()`, without

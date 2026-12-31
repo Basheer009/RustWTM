@@ -103,13 +103,16 @@ pub(crate) fn find_in(
     limits: FindLimits,
     mut report: impl FnMut(Vec<FindHit>, &FindProgress),
 ) -> FindProgress {
-    let needle = query.trim().to_lowercase();
+    let query = query.trim();
     let mut progress = FindProgress::default();
-    if needle.chars().count() < SHORTEST_QUERY {
+    if query.chars().count() < SHORTEST_QUERY || cancel.load(Ordering::Acquire) || limits.hits == 0
+    {
+        progress.capped = limits.hits == 0;
         progress.done = true;
         report(Vec::new(), &progress);
         return progress;
     }
+    let needle = query.to_lowercase();
     let start = Instant::now();
     let processes = list();
     progress.total = processes.len();
@@ -282,6 +285,19 @@ mod tests {
 
     #[test]
     fn short_texts_and_cancelled_searches_find_nothing() {
+        for (query, cancel, hits) in [("İx", false, 1), ("abc", true, 1), ("abc", false, 0)] {
+            let result = find_in(
+                query,
+                || panic!("unnecessary process enumeration"),
+                &AtomicBool::new(cancel),
+                FindLimits {
+                    hits,
+                    ..Default::default()
+                },
+                |_, _| {},
+            );
+            assert!(result.done);
+        }
         let (hits, progress) = own_search(" ab ", FindLimits::default());
         assert!(hits.is_empty() && progress.done && progress.total == 0);
         let cancel = AtomicBool::new(true);

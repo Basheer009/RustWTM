@@ -181,37 +181,40 @@ pub fn list_startup() -> Vec<StartupEntry> {
 /// that is not a plain executable path.
 pub fn executable(command: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
     let command = command.trim();
-    let path = if let Some(rest) = command.strip_prefix('"') {
-        &rest[..rest.find('"')?]
-    } else {
-        let lower = command.to_ascii_lowercase();
-        let mut from = 0;
-        let end = loop {
-            let rel = lower[from..].find(".exe")?;
-            let end = from + rel + 4;
-            if command[end..]
-                .chars()
-                .next()
-                .is_none_or(char::is_whitespace)
-            {
-                break end;
-            }
-            from = end;
-        };
-        &command[..end]
+    let quoted = command.strip_prefix('"');
+    let mut rest = match quoted {
+        Some(path) => path.split_once('"')?.0,
+        None => command,
     };
     let mut out = String::new();
-    let mut rest = path;
-    while let Some(start) = rest.find('%') {
-        let after = &rest[start + 1..];
-        let end = after.find('%')?;
-        out.push_str(&rest[..start]);
-        out.push_str(&var(&after[..end])?);
-        rest = &after[end + 1..];
+    // A variable can be the whole executable. Stop before expanding arguments.
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        if ch == '%' {
+            let (name, tail) = rest.split_once('%')?;
+            out.push_str(&var(name)?);
+            rest = tail;
+        } else {
+            if quoted.is_none() && ch.is_whitespace() {
+                let lower = out.to_ascii_lowercase();
+                if lower.ends_with(".exe") {
+                    break;
+                }
+                if [".lnk", ".cmd", ".bat"]
+                    .iter()
+                    .any(|ext| lower.ends_with(ext))
+                {
+                    return None;
+                }
+            }
+            out.push(ch);
+        }
+        if out.len() > 1024 {
+            return None;
+        }
     }
-    out.push_str(rest);
     let lower = out.to_ascii_lowercase();
-    (lower.ends_with(".exe") && out.len() <= 1024).then_some(out)
+    lower.ends_with(".exe").then_some(out)
 }
 
 fn set_approved(
@@ -244,6 +247,11 @@ mod tests {
 
     #[test]
     fn startup_commands_name_their_program() {
+        assert_eq!(
+            executable("%APP% -s", |_| Some("C:/Tool.exe".into())).as_deref(),
+            Some("C:/Tool.exe")
+        );
+        assert_eq!(executable("app.lnk arg.exe", |_| None), None);
         let var = |name: &str| (name == "ProgramFiles").then(|| r"C:\Program Files".to_owned());
         assert_eq!(
             executable(r#""C:\Apps\Tool\tool.exe" --tray"#, var).as_deref(),

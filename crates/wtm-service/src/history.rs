@@ -386,8 +386,8 @@ impl History {
                                 + excluded.threads_avg * excluded.samples)
                             / (MAX(samples, 1) + excluded.samples) AS INTEGER),
                   samples = MAX(samples, 1) + excluded.samples,
-                  net_rx_bytes = net_rx_bytes + excluded.net_rx_bytes,
-                  net_tx_bytes = net_tx_bytes + excluded.net_tx_bytes",
+                 net_rx_bytes = CAST(net_rx_bytes + excluded.net_rx_bytes AS INTEGER),
+                 net_tx_bytes = CAST(net_tx_bytes + excluded.net_tx_bytes AS INTEGER)",
             )?;
             // CPU and GPU are shares of the machine over the whole minute: an
             // app seen in 2 samples of 60 used a 30th of what it used then.
@@ -491,7 +491,7 @@ impl History {
         let now_minute = now_secs.div_euclid(60);
         tx.execute(
             "DELETE FROM device_minute WHERE minute < ?1 OR minute > ?2",
-            params![now_minute - DEVICE_DAYS * 24 * 60, now_minute + 1],
+            params![now_minute - DEVICE_DAYS * 24 * 60, now_minute],
         )?;
         tx.execute(
             "DELETE FROM device WHERE NOT EXISTS (SELECT 1 FROM device_minute WHERE device = device.id)",
@@ -614,14 +614,22 @@ pub fn series(conn: &Connection, app: &str, since_minute: i64) -> rusqlite::Resu
 }
 
 fn row(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<MinuteRow> {
+    let load = |column: usize| -> rusqlite::Result<f32> {
+        let value = r.get::<_, f64>(column)? as f32;
+        Ok(if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            0.0
+        })
+    };
     Ok(MinuteRow {
         minute: r.get(first)?,
-        cpu_avg: r.get::<_, f64>(first + 1)? as f32,
-        cpu_peak: r.get::<_, f64>(first + 2)? as f32,
-        mem_avg: r.get::<_, i64>(first + 3)? as u64,
-        mem_peak: r.get::<_, i64>(first + 4)? as u64,
+        cpu_avg: load(first + 1)?,
+        cpu_peak: load(first + 2)?,
+        mem_avg: r.get::<_, i64>(first + 3)?.max(0) as u64,
+        mem_peak: r.get::<_, i64>(first + 4)?.max(0) as u64,
         processes: r.get(first + 5)?,
-        gpu_avg: r.get::<_, f64>(first + 6)? as f32,
+        gpu_avg: load(first + 6)?,
         handles_avg: r.get::<_, i64>(first + 7)?.clamp(0, i64::from(u32::MAX)) as u32,
         threads_avg: r.get::<_, i64>(first + 8)?.clamp(0, i64::from(u32::MAX)) as u32,
         net: wtm_policy::NetBytes {
@@ -1093,6 +1101,7 @@ mod tests {
         for minute in [
             now / 60 - DEVICE_DAYS * 1440 - 1,
             now / 60 - 10,
+            now / 60 + 3,
             now / 60 + 30,
         ] {
             h.record(&snap(vec![]), minute * 60).unwrap();
@@ -1286,6 +1295,32 @@ mod tests {
         assert_eq!(rows[0].gpu_avg, 30.0);
         assert_eq!(rows[0].net, wtm_policy::NetBytes { rx: 500, tx: 200 });
     }
+    #[test]
+    fn damaged_app_counters_do_not_wrap_or_return_invalid_load() {
+        let mut h = History::with(Connection::open_in_memory().unwrap()).unwrap();
+        h.record(&snap(vec![proc(1, "a.exe", 1.0, 1)]), 60).unwrap();
+        h.flush().unwrap();
+        h.conn.execute_batch("UPDATE app_minute SET mem_avg=-1, mem_peak=-2, cpu_avg=-1, cpu_peak=1e300, gpu_avg=-1").unwrap();
+        let rows = series(&h.conn, "a.exe", 0).unwrap();
+        let r = &rows[0];
+        assert_eq!((r.mem_avg, r.mem_peak), (0, 0));
+        assert_eq!((r.cpu_avg, r.cpu_peak, r.gpu_avg), (0., 0., 0.));
+    }
+
+    #[test]
+    fn merged_network_bytes_stay_readable_as_integers() {
+        let mut h = History::with(Connection::open_in_memory().unwrap()).unwrap();
+        for at in [60, 61] {
+            let mut p = proc(1, "a.exe", 1.0, 1);
+            p.net_rx_rate = 5e18;
+            p.net_tx_rate = 7.;
+            h.record(&snap(vec![p]), at).unwrap();
+            h.flush().unwrap();
+        }
+        let bytes = series(&h.conn, "a.exe", 0).unwrap()[0].net;
+        assert_eq!((bytes.rx, bytes.tx), (i64::MAX as u64, 14));
+    }
+
     #[test]
     fn device_series_rejects_non_finite_and_negative_values() {
         let conn = Connection::open_in_memory().unwrap();

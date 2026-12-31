@@ -112,7 +112,16 @@ fn latest_report(dir: &Path, sid: &str) -> Result<Option<PathBuf>, String> {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.take(1024).filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if !name.starts_with(&prefix) || !name.ends_with(".xml") {
+        let Some(n) = name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(".xml"))
+        else {
+            continue;
+        };
+        if n.is_empty()
+            || !n.bytes().all(|b| b.is_ascii_digit())
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
             continue;
         }
         let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
@@ -145,38 +154,97 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 fn without_cdata(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find("<![CDATA[") {
+    while let Some(start) = rest.find("<!") {
         out.push_str(&rest[..start]);
-        match rest[start..].find("]]>") {
-            Some(end) => rest = &rest[start + end + 3..],
-            None => return out,
-        }
+        let (body, end) = if let Some(body) = rest[start..].strip_prefix("<![CDATA[") {
+            (body, "]]>")
+        } else if let Some(body) = rest[start..].strip_prefix("<!--") {
+            (body, "-->")
+        } else {
+            out.push_str("<!");
+            rest = &rest[start + 2..];
+            continue;
+        };
+        let Some((_, tail)) = body.split_once(end) else {
+            return out;
+        };
+        rest = tail;
     }
     out.push_str(rest);
     out
 }
 
-/// XML's predefined entities.
+/// Decode XML references once, including numeric references in paths.
 fn unescape(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    let mut parts = s.split('&');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some((entity, tail)) = part.split_once(';') {
+            let ch = match entity {
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "amp" => Some('&'),
+                _ => entity
+                    .strip_prefix("#x")
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .or_else(|| entity.strip_prefix('#')?.parse().ok())
+                    .and_then(char::from_u32),
+            };
+            if let Some(ch) = ch {
+                out.push(ch);
+                out.push_str(tail);
+                continue;
+            }
+        }
+        out.push('&');
+        out.push_str(part);
+    }
+    out
 }
 
 /// The value of attribute `name` in a start tag.
 fn attribute(tag: &str, name: &str) -> Option<String> {
-    let key = format!(" {name}=\"");
-    let start = tag.find(&key)? + key.len();
-    let end = tag[start..].find('"')?;
-    Some(unescape(&tag[start..start + end]))
+    let (_, mut rest) = tag.split_once(char::is_whitespace)?;
+    loop {
+        let (key, after) = rest.split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let (value, tail) = after[1..].split_once(quote)?;
+        if key.trim() == name {
+            return Some(unescape(value));
+        }
+        rest = tail;
+    }
+}
+
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in tag.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None if c == '>' => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn closing(body: &str, name: &str) -> Option<(usize, usize)> {
+    let prefix = format!("</{name}");
+    body.match_indices(&prefix).find_map(|(start, _)| {
+        let tail = body[start + prefix.len()..]
+            .trim_start()
+            .strip_prefix('>')?;
+        Some((start, body.len() - tail.len()))
+    })
 }
 
 /// The start tag and text of the first `<name …>text</name>` in `body`.
 fn element<'a>(body: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     let prefix = format!("<{name}");
-    let close_tag = format!("</{name}>");
     let mut search_from = 0;
     while let Some(rel) = body[search_from..].find(&prefix) {
         let open = search_from + rel;
@@ -186,12 +254,12 @@ fn element<'a>(body: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
             search_from = after_name;
             continue;
         }
-        let tag_end = open + body[open..].find('>')?;
+        let tag_end = open + tag_end(&body[open..])?;
         if body[..tag_end].ends_with('/') {
             search_from = tag_end + 1;
             continue;
         }
-        let close = tag_end + body[tag_end..].find(&close_tag)?;
+        let close = tag_end + closing(&body[tag_end..], name)?.0;
         return Some((&body[open..tag_end], body[tag_end + 1..close].trim()));
     }
     None
@@ -216,11 +284,14 @@ pub fn parse(text: &str) -> Vec<(String, BootUsage)> {
     let mut procs = Vec::new();
     let mut rest = text.as_str();
     while procs.len() < MAX_PROCESSES {
-        let Some(open) = rest.find("<Process ") else {
+        let Some((open, _)) = rest
+            .match_indices("<Process")
+            .find(|(i, _)| rest[*i + 8..].starts_with(char::is_whitespace))
+        else {
             break;
         };
         rest = &rest[open..];
-        let Some(tag_end) = rest.find('>') else {
+        let Some(tag_end) = tag_end(rest) else {
             break;
         };
         let (tag, body) = if rest[..tag_end].ends_with('/') {
@@ -228,15 +299,15 @@ pub fn parse(text: &str) -> Vec<(String, BootUsage)> {
             rest = &rest[tag_end + 1..];
             (tag, "")
         } else {
-            let Some(close) = rest.find("</Process>") else {
+            let Some((close, next)) = closing(&rest[tag_end..], "Process") else {
                 break;
             };
-            let pair = (&rest[..tag_end], &rest[tag_end.min(close)..close]);
-            rest = &rest[close + "</Process>".len()..];
+            let pair = (&rest[..tag_end], &rest[tag_end..tag_end + close]);
+            rest = &rest[tag_end + next..];
             pair
         };
         let (Some(path), Some(pid)) = (
-            attribute(tag, "Name"),
+            attribute(tag, "Name").filter(|p| !p.trim().is_empty()),
             attribute(tag, "PID").and_then(|p| p.parse::<u32>().ok()),
         ) else {
             continue;
@@ -441,6 +512,26 @@ mod tests {
         assert!(read_for(&dir.join("missing"), me).unwrap().is_empty());
         assert!(read_for(&dir, "..").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xml_markup_and_attributes_do_not_create_spurious_startup_entries() {
+        let xml = r#"<!-- <Process Name="old" PID="7"/> -->
+            <Process
+                Note=' Name="wrong" >' Name = 'A&#38;B.exe' PID="8">
+                <CpuUsage Units='ms'>5</CpuUsage >
+            </Process >
+            <Process Name="" PID="9"/>"#;
+        assert_eq!(
+            parse(xml),
+            [(
+                "a&b.exe".into(),
+                BootUsage {
+                    cpu_us: 5000,
+                    disk_bytes: 0
+                }
+            )]
+        );
     }
 
     #[test]

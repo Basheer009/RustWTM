@@ -74,13 +74,21 @@ fn decode_layout(bytes: &[u8]) -> Layout {
         };
         let record = &bytes[offset..end];
         match kind {
-            RELATION_CORE => {
-                layout.cores += 1;
+            RELATION_CORE | RELATION_PACKAGE => {
                 // PROCESSOR_RELATIONSHIP: GroupCount (u16) at 30, then
                 // GROUP_AFFINITY entries of 16 bytes from 32 (mask first).
                 let groups = record
                     .get(30..32)
                     .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+                if record.len() < 32 + groups.max(1) * 16 {
+                    break;
+                }
+                if kind == RELATION_PACKAGE {
+                    layout.sockets += 1;
+                    offset = end;
+                    continue;
+                }
+                layout.cores += 1;
                 for g in 0..groups.min(64) {
                     let at = 32 + g * 16;
                     if let Some(mask) = record.get(at..at + 8) {
@@ -89,7 +97,6 @@ fn decode_layout(bytes: &[u8]) -> Layout {
                     }
                 }
             }
-            RELATION_PACKAGE => layout.sockets += 1,
             RELATION_CACHE => {
                 // CACHE_RELATIONSHIP: Level (u8) at 8, CacheSize (u32) at 12.
                 if let (Some(&level), Some(size)) = (record.get(8), record.get(12..16)) {
@@ -429,6 +436,13 @@ mod tests {
 
     #[test]
     fn a_truncated_or_malformed_list_keeps_what_was_read() {
+        assert_eq!(
+            decode_layout(&record(RELATION_PACKAGE, &[])),
+            Layout::default()
+        );
+        let mut incomplete = core(1);
+        incomplete[30..32].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(decode_layout(&incomplete), Layout::default());
         let mut bytes = core(1);
         let mut broken = record(RELATION_PACKAGE, &[0; 40]);
         broken.truncate(20);

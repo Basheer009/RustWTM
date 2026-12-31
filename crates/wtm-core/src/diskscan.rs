@@ -249,6 +249,10 @@ fn sort_children(node: &mut DirNode) {
 /// listed by a few worker threads in background mode (lowest CPU and I/O
 /// priority), so the scan never slows the machine down.
 pub fn scan(root: &Path, progress: &Progress, keep_largest: usize) -> ScanResult {
+    // Counts describe this scan only. A cancellation requested before start still applies.
+    progress.files.store(0, Ordering::Relaxed);
+    progress.folders.store(0, Ordering::Relaxed);
+    progress.bytes.store(0, Ordering::Relaxed);
     let started = Instant::now();
     let shared = Shared {
         queue: Mutex::new(Queue {
@@ -321,7 +325,7 @@ pub fn scan(root: &Path, progress: &Progress, keep_largest: usize) -> ScanResult
         let rest = types.split_off(TYPES_KEPT - 1);
         types.push(FileType {
             extension: "*".into(),
-            size: rest.iter().map(|t| t.size).sum(),
+            size: rest.iter().fold(0u64, |sum, t| sum.saturating_add(t.size)),
             files: rest.iter().map(|t| t.files).sum(),
         });
     }
@@ -354,7 +358,7 @@ impl<'a> Walk<'a> {
         self.denied += other.denied;
         for (ext, (size, files)) in other.types {
             let t = self.types.entry(ext).or_default();
-            t.0 += size;
+            t.0 = t.0.saturating_add(size);
             t.1 += files;
         }
         for Reverse(item) in other.largest {
@@ -433,7 +437,7 @@ impl<'a> Walk<'a> {
         }
         match self.types.get_mut(self.ext.as_str()) {
             Some(t) => {
-                t.0 += size;
+                t.0 = t.0.saturating_add(size);
                 t.1 += 1;
             }
             None => {
@@ -652,6 +656,14 @@ mod tests {
     }
     #[test]
     fn assemble_saturates_huge_sizes_and_counts() {
+        let progress = Progress::default();
+        let mut a = Walk::new(&progress, 0);
+        a.count_type(None, u64::MAX);
+        a.count_type(None, 1);
+        let mut b = Walk::new(&progress, 0);
+        b.count_type(None, 1);
+        a.absorb(b);
+        assert_eq!(a.types[""], (u64::MAX, 3));
         let root = assemble(
             vec![
                 (

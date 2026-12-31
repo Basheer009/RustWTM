@@ -65,8 +65,10 @@ pub struct FileIo {
 /// What the consumer callbacks gather and [`DiskTracer::take`] drains.
 #[derive(Default)]
 struct Ledger {
-    /// (process, file object) -> (read, write) since the last take.
-    bytes: FastMap<(u32, u64), (u64, u64)>,
+    /// A file object's address can be reused before the next drain.
+    bytes: FastMap<(u32, u64, usize), (u64, u64)>,
+    generations: FastMap<u64, usize>,
+    retired: FastMap<(u64, usize), Option<Arc<str>>>,
     /// File object -> NT path.
     names: FastMap<u64, Arc<str>>,
     /// File objects closed since the last take; forgotten after it, so the
@@ -88,7 +90,13 @@ impl Ledger {
         self.wanted.remove(&file);
         self.given_up.remove(&file);
         if overwrite {
-            self.closed.remove(&file);
+            if self.closed.remove(&file)
+                && let Some(generation) = self.generations.get_mut(&file)
+            {
+                self.retired
+                    .insert((file, *generation), self.names.get(&file).cloned());
+                *generation += 1;
+            }
             // A file object is often named again with the same path (each
             // create of a cached object); keep the existing copy then.
             if self.names.get(&file).is_none_or(|old| **old != *path) {
@@ -116,7 +124,8 @@ impl Ledger {
     }
 
     fn moved(&mut self, pid: u32, file: u64, size: u64, write: bool) {
-        let (read, written) = self.bytes.entry((pid, file)).or_default();
+        let generation = *self.generations.entry(file).or_default();
+        let (read, written) = self.bytes.entry((pid, file, generation)).or_default();
         let total = if write { written } else { read };
         *total = total.saturating_add(size);
         if file != 0 && !self.names.contains_key(&file) && !self.given_up.contains(&file) {
@@ -127,12 +136,18 @@ impl Ledger {
     /// The rows since the last call, busiest first; forgets closed files.
     fn drain(&mut self, devices: &[(String, String)]) -> Vec<FileIo> {
         let mut rows: HashMap<FileKey, (u64, u64)> = HashMap::new();
-        for ((pid, file), (read, write)) in self.bytes.drain() {
-            let name = self.names.get(&file).cloned();
+        for ((pid, file, generation), (read, write)) in self.bytes.drain() {
+            let name = match self.retired.get(&(file, generation)) {
+                Some(saved) => saved.as_ref(),
+                None => self.names.get(&file),
+            }
+            .map(|n| dos_path(n, devices));
             let row = rows.entry((pid, name)).or_default();
             row.0 = row.0.saturating_add(read);
             row.1 = row.1.saturating_add(write);
         }
+        self.generations.clear();
+        self.retired.clear();
         for file in self.closed.drain() {
             self.names.remove(&file);
             self.wanted.remove(&file);
@@ -142,14 +157,14 @@ impl Ledger {
             .into_iter()
             .map(|((pid, name), (read, write))| FileIo {
                 pid,
-                path: name.map(|n| dos_path(&n, devices)),
+                path: name,
                 read,
                 write,
             })
             .collect();
         out.sort_by(|a, b| {
-            (b.read.saturating_add(b.write))
-                .cmp(&a.read.saturating_add(a.write))
+            (u128::from(b.read) + u128::from(b.write))
+                .cmp(&(u128::from(a.read) + u128::from(a.write)))
                 .then(a.pid.cmp(&b.pid))
                 .then_with(|| a.path.cmp(&b.path))
         });
@@ -158,7 +173,7 @@ impl Ledger {
 }
 
 /// A process and the file it used (unnamed while not known yet).
-type FileKey = (u32, Option<Arc<str>>);
+type FileKey = (u32, Option<String>);
 
 fn lock(ledger: &Mutex<Ledger>) -> std::sync::MutexGuard<'_, Ledger> {
     ledger.lock().unwrap_or_else(PoisonError::into_inner)
@@ -357,6 +372,12 @@ pub(crate) fn dos_devices() -> Vec<(String, String)> {
 /// `\Device\HarddiskVolume3\x` -> `C:\x` given `devices`; other paths as is.
 pub(crate) fn dos_path(nt: &str, devices: &[(String, String)]) -> String {
     if let Some(rest) = nt.strip_prefix(r"\??\") {
+        if rest
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
         return rest.to_string();
     }
     for (device, drive) in devices {
@@ -470,6 +491,7 @@ mod tests {
         );
         assert_eq!(dos_path(r"\??\C:\pagefile.sys", &d), r"C:\pagefile.sys");
         assert_eq!(dos_path("", &d), "");
+        assert_eq!(dos_path(r"\??\UNC\server\share\x", &d), r"\\server\share\x");
     }
 
     fn disk_payload(size: u32, file: u64, thread: u32) -> Vec<u8> {
@@ -550,6 +572,24 @@ mod tests {
         );
         assert!(!l.names.contains_key(&0xc));
         assert!(l.drain(&devices()).is_empty());
+    }
+
+    #[test]
+    fn a_reused_file_object_keeps_the_old_transfers_separate() {
+        let mut l = Ledger::default();
+        l.name(1, "old", true);
+        l.moved(5, 1, 42, false);
+        l.closed.insert(1);
+        l.name(1, "new", true);
+        l.moved(5, 1, 1, true);
+        let rows = l.drain(&[]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].path.as_deref(), rows[0].read, rows[0].write),
+            (Some("old"), 42, 0)
+        );
+        assert_eq!((rows[1].path.as_deref(), rows[1].write), (Some("new"), 1));
+        assert!(l.drain(&[]).is_empty());
     }
 
     #[test]

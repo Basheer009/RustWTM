@@ -119,12 +119,14 @@ impl UpdatePlan {
         for p in selected {
             if !identity(&p.id)
                 || !matches!(p.source.as_str(), "winget" | "msstore")
-                || p.installed.is_empty()
+                || p.installed.trim().is_empty()
                 || !text(&p.installed)
                 || !text(&p.name)
-                || p.target
-                    .as_ref()
-                    .is_none_or(|t| !text(t) || t.is_empty() || t == &p.installed)
+                || p.target.as_ref().is_none_or(|t| {
+                    !text(t)
+                        || t.trim().is_empty()
+                        || t.trim().eq_ignore_ascii_case(p.installed.trim())
+                })
                 || !ids.insert((&p.source, &p.id))
             {
                 return Err(

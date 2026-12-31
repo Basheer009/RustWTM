@@ -29,6 +29,12 @@ pub struct GpuPerf {
 /// Reads a LUID as [`crate::gpu`] writes it ("{high:08x}_{low:08x}").
 pub fn parse_luid(text: &str) -> Option<(u32, u32)> {
     let (high, low) = text.split_once('_')?;
+    if [high, low]
+        .iter()
+        .any(|part| part.len() != 8 || !part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
     Some((
         u32::from_str_radix(high, 16).ok()?,
         u32::from_str_radix(low, 16).ok()?,
@@ -38,7 +44,7 @@ pub fn parse_luid(text: &str) -> Option<(u32, u32)> {
 /// Drivers report temperatures in tenths of a degree; 0 is "not reported".
 fn tenths(v: u32) -> Option<f32> {
     // Above 200 °C is not a reading.
-    (v > 0 && v < 2000).then(|| v as f32 / 10.0)
+    (1..=2000).contains(&v).then(|| v as f32 / 10.0)
 }
 
 fn mhz(hz: u64) -> Option<u32> {
@@ -139,5 +145,6 @@ mod tests {
         assert_eq!(parse_luid("ffffffff_00000001"), Some((u32::MAX, 1)));
         assert_eq!(parse_luid("nope"), None);
         assert_eq!(parse_luid("zz_1"), None);
+        assert_eq!(parse_luid("0_1"), None);
     }
 }

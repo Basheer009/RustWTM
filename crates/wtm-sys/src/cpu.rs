@@ -131,11 +131,10 @@ impl Topology {
         if usable.len() < 2 {
             return None;
         }
-        let fastest = usable.iter().map(|c| c.efficiency_class).max()?;
         let pick = usable
             .iter()
-            .filter(|c| c.group == 0 && c.efficiency_class == fastest)
-            .max_by_key(|c| c.index)?;
+            .filter(|c| c.group == 0)
+            .max_by_key(|c| (c.efficiency_class, c.index))?;
         let whole_core = usable.len() >= 8;
         let (reserved, others): (Vec<&&LogicalCpu>, Vec<_>) = usable.iter().partition(|c| {
             c.group == pick.group
@@ -342,6 +341,12 @@ mod tests {
     }
     #[test]
     fn rescue_split_keeps_the_last_fast_core_free() {
+        let mut remote = cpu(3, 0, 0, 3);
+        remote.group = 1;
+        let mixed = Topology {
+            cpus: vec![cpu(1, 0, 0, 1), cpu(2, 1, 1, 2), remote],
+        };
+        assert_eq!(mixed.rescue_split().unwrap().reserved, [2]);
         // 4 P-threads (2 cores with SMT) and 4 E-cores: the whole last P-core.
         let mut cpus: Vec<_> = (0..4)
             .map(|i| cpu(100 + i, i as u8, i as u8 / 2 * 2, 1))

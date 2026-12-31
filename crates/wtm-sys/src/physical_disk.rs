@@ -205,12 +205,18 @@ fn decode_descriptor(d: &[u8], disk: &mut PhysicalDisk) {
         Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
     };
     disk.removable = d.get(10).is_some_and(|r| *r != 0);
-    let vendor = descriptor_string(d, u32_at(12).unwrap_or(0));
-    let product = descriptor_string(d, u32_at(16).unwrap_or(0));
+    // The descriptor's fixed fields occupy bytes 0 through 35.
+    let field = |at| descriptor_string(d, u32_at(at).filter(|offset| *offset >= 36).unwrap_or(0));
+    let vendor = field(12);
+    let product = field(16);
     // Some drives repeat the vendor in the product name, or report "ATA"
     // or "NVMe" as their vendor.
     let generic = ["ATA", "NVME", "SCSI", ""].contains(&vendor.to_ascii_uppercase().as_str());
-    disk.model = if generic || product.starts_with(&vendor) {
+    disk.model = if generic
+        || product
+            .get(..vendor.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(&vendor))
+    {
         product
     } else if product.is_empty() {
         vendor
@@ -286,11 +292,18 @@ mod tests {
         assert_eq!(disk.model, "WDC WD10EZEX");
         decode_descriptor(&descriptor("WD", "WD Blue", 11, false), &mut disk);
         assert_eq!(disk.model, "WD Blue");
+        decode_descriptor(&descriptor("WD", "wd Blue", 11, false), &mut disk);
+        assert_eq!(disk.model, "wd Blue");
     }
 
     #[test]
     fn bad_offsets_read_as_empty() {
         let mut d = descriptor("A", "B", 11, false);
+        d[8] = b'X';
+        d[16..20].copy_from_slice(&8u32.to_le_bytes());
+        let mut header = PhysicalDisk::default();
+        decode_descriptor(&d, &mut header);
+        assert_eq!(header.model, "A");
         d[16..20].copy_from_slice(&5000u32.to_le_bytes());
         let mut disk = PhysicalDisk::default();
         decode_descriptor(&d, &mut disk);

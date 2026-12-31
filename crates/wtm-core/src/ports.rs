@@ -277,7 +277,9 @@ pub fn parse_port(text: &str) -> Option<u16> {
         port.trim()
     } else {
         match text.split_once(':') {
-            Some((_, after)) if !after.contains(':') => after.trim(),
+            Some((host, after)) if !host.contains(['[', ']']) && !after.contains(':') => {
+                after.trim()
+            }
             Some(_) => return None,
             None => text,
         }

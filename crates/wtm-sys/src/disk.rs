@@ -36,7 +36,10 @@ impl DiskUsage {
 
     /// The drive letters in the instance name, e.g. `["C:", "D:"]`.
     pub fn letters(&self) -> impl Iterator<Item = &str> {
-        self.name.split_whitespace().skip(1)
+        self.name
+            .split_whitespace()
+            .skip(1)
+            .filter(|s| matches!(s.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic()))
     }
 }
 
@@ -52,6 +55,10 @@ enum Field {
 
 /// Puts one counter value into its disk's entry.
 fn apply(d: &mut DiskUsage, field: Field, v: f64) {
+    if matches!(field, Field::Idle) && !v.is_finite() {
+        d.active_percent = 0.0;
+        return;
+    }
     let v = if v.is_finite() { v } else { 0.0 };
     match field {
         Field::Idle => d.active_percent = (100.0 - v).clamp(0.0, 100.0) as f32,
@@ -183,6 +190,8 @@ mod tests {
         apply(&mut d, Field::Response, 0.0042);
         apply(&mut d, Field::Queue, f64::NAN);
         assert_eq!(d.active_percent, 25.0);
+        apply(&mut d, Field::Idle, f64::NAN);
+        assert_eq!(d.active_percent, 0.0);
         assert_eq!((d.read_rate, d.write_rate), (0.0, 2048.0));
         assert!((d.response_ms - 4.2).abs() < 1e-4, "{}", d.response_ms);
         assert_eq!(d.queue_length, 0.0, "not a number reads as none");

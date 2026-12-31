@@ -132,7 +132,7 @@ pub fn summarize(app: &str, rows: &[MinuteRow], logical_cpus: u32) -> Option<App
     let mut cpu: Vec<f32> = rows.iter().map(|r| clean(r.cpu_avg)).collect();
     cpu.sort_by(f32::total_cmp);
     let p95_index = ((cpu.len() as f64 * 0.95).ceil() as usize).clamp(1, cpu.len()) - 1;
-    let mut gpu: Vec<f32> = rows.iter().map(|r| clean(r.gpu_avg)).collect();
+    let mut gpu: Vec<f32> = rows.iter().map(|r| clean(r.gpu_avg).min(100.0)).collect();
     gpu.sort_by(f32::total_cmp);
 
     // Linear regression of memory against time (hours).
@@ -141,7 +141,12 @@ pub fn summarize(app: &str, rows: &[MinuteRow], logical_cpus: u32) -> Option<App
         .iter()
         .map(|r| r.minute.abs_diff(t0) as f64 / 60.0)
         .collect();
-    let ys: Vec<f64> = rows.iter().map(|r| r.mem_avg as f64).collect();
+    // Translation does not change the slope or fit. Subtract before rounding to f64.
+    let base = i128::from(rows[0].mem_avg);
+    let ys: Vec<f64> = rows
+        .iter()
+        .map(|r| (i128::from(r.mem_avg) - base) as f64)
+        .collect();
     let (slope, fit) = trend(&xs, &ys);
     let handles: Vec<f64> = rows.iter().map(|r| f64::from(r.handles_avg)).collect();
     let (handle_slope, handle_fit) = trend(&xs, &handles);
@@ -306,7 +311,7 @@ pub fn analyze(stats: &[AppStats], cfg: &InsightsConfig) -> Vec<Finding> {
         if cfg.exempt.iter().any(|e| glob_match(e, &s.app)) {
             continue;
         }
-        if s.cpu_avg >= cfg.chronic_cpu_percent {
+        if s.cpu_avg.is_finite() && s.cpu_avg >= cfg.chronic_cpu_percent {
             out.push(Finding {
                 app: s.app.clone(),
                 kind: FindingKind::ChronicCpu,
@@ -316,7 +321,7 @@ pub fn analyze(stats: &[AppStats], cfg: &InsightsConfig) -> Vec<Finding> {
                 ),
             });
         }
-        if s.gpu_avg >= cfg.chronic_gpu_percent {
+        if s.gpu_avg.is_finite() && s.gpu_avg >= cfg.chronic_gpu_percent {
             out.push(Finding {
                 app: s.app.clone(),
                 kind: FindingKind::ChronicGpu,
@@ -328,8 +333,8 @@ pub fn analyze(stats: &[AppStats], cfg: &InsightsConfig) -> Vec<Finding> {
         }
         let growth = mib(s.mem_growth_per_hour);
         if growth >= cfg.growth_mb_per_hour
-            && s.mem_growth_fit >= cfg.growth_min_fit
-            && mib(s.mem_last as f64) >= cfg.growth_min_mb as f64
+            && (cfg.growth_min_fit..=1.0).contains(&s.mem_growth_fit)
+            && s.mem_last >> 20 >= cfg.growth_min_mb
         {
             out.push(Finding {
                 app: s.app.clone(),
@@ -343,7 +348,7 @@ pub fn analyze(stats: &[AppStats], cfg: &InsightsConfig) -> Vec<Finding> {
             });
         }
         if s.handle_growth_per_hour >= cfg.handle_growth_per_hour
-            && s.handle_growth_fit >= cfg.growth_min_fit
+            && (cfg.growth_min_fit..=1.0).contains(&s.handle_growth_fit)
             && s.handles_last >= cfg.handle_min
         {
             out.push(Finding {
@@ -356,7 +361,7 @@ pub fn analyze(stats: &[AppStats], cfg: &InsightsConfig) -> Vec<Finding> {
             });
         }
         if s.thread_growth_per_hour >= cfg.thread_growth_per_hour
-            && s.thread_growth_fit >= cfg.growth_min_fit
+            && (cfg.growth_min_fit..=1.0).contains(&s.thread_growth_fit)
             && s.threads_last >= cfg.thread_min
         {
             out.push(Finding {
@@ -554,6 +559,18 @@ mod tests {
         assert_eq!(avg(1000), 1000);
         let n = (1u64 << 53) + 1;
         assert_eq!(avg(n), n);
+    }
+
+    #[test]
+    fn small_changes_survive_large_memory_baselines() {
+        let mut a = row(0, 1., 1);
+        a.mem_avg = 1 << 53;
+        let b = MinuteRow {
+            minute: 60,
+            mem_avg: a.mem_avg + 1,
+            ..a
+        };
+        assert_eq!(summarize("x", &[a, b], 1).unwrap().mem_growth_per_hour, 1.);
     }
 
     #[test]

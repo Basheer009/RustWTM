@@ -17,6 +17,9 @@ pub fn split_command(line: &str) -> Option<(String, String)> {
     }
     if let Some(rest) = line.strip_prefix('"') {
         let (file, args) = rest.split_once('"').unwrap_or((rest, ""));
+        if file.trim().is_empty() {
+            return None;
+        }
         return Some((file.to_owned(), args.trim().to_owned()));
     }
     if Path::new(line).is_file() {
@@ -148,6 +151,7 @@ mod tests {
     #[test]
     fn splits_program_and_arguments() {
         assert_eq!(split("  "), None);
+        assert_eq!(split("\"\" arg"), None);
         assert_eq!(split("notepad"), Some(("notepad", "")));
         assert_eq!(split("notepad  a b.txt "), Some(("notepad", "a b.txt")));
         assert_eq!(

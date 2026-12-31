@@ -212,11 +212,14 @@ impl<'a> Details<'a> {
 
 impl Condition {
     fn holds(&self, p: &ProcessInfo) -> bool {
-        self.cpu_above.is_none_or(|c| p.cpu_percent > c)
+        self.cpu_above
+            .is_none_or(|c| p.cpu_percent.is_finite() && p.cpu_percent > c)
             && self
                 .memory_above_mb
                 .is_none_or(|mb| p.private_bytes > mb.saturating_mul(1 << 20))
-            && self.gpu_above.is_none_or(|g| p.gpu_percent > g)
+            && self
+                .gpu_above
+                .is_none_or(|g| p.gpu_percent.is_finite() && p.gpu_percent > g)
     }
 }
 

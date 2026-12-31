@@ -186,6 +186,8 @@ impl<N: Names + Send + 'static> Lookup for Worker<N> {
 enum Model {
     /// Asked for, not answered yet.
     Pending,
+    /// A previous device's lookup must finish before asking for this number again.
+    Expired,
     /// Answered at the instant given; `None`: it could not be read.
     Known(Option<String>, Instant),
 }
@@ -224,7 +226,9 @@ impl<L: Lookup> Keys<L> {
         for answer in self.lookup.answers() {
             match answer {
                 Answer::Disk(number, model) => {
-                    if let Some(entry) = self.disks.get_mut(&number) {
+                    if matches!(self.disks.get(&number), Some((Model::Expired, _))) {
+                        self.disks.remove(&number);
+                    } else if let Some(entry) = self.disks.get_mut(&number) {
                         entry.0 = Model::Known(model, now);
                     }
                 }
@@ -238,21 +242,28 @@ impl<L: Lookup> Keys<L> {
         let mut readings = Vec::new();
         let mut ids = HashMap::new();
         let mut add = |id: String, reading: Reading| {
-            if readings.len() < MAX_DEVICES {
+            if readings.len() < MAX_DEVICES && !ids.contains_key(&id) {
                 ids.insert(id, reading.key.clone());
                 readings.push(reading);
             }
         };
 
-        self.disks
-            .retain(|_, (_, seen)| now.saturating_duration_since(*seen) < DISK_FORGET);
+        self.disks.retain(|_, (model, seen)| {
+            if now.saturating_duration_since(*seen) < DISK_FORGET {
+                return true;
+            }
+            if matches!(model, Model::Known(..)) {
+                return false;
+            }
+            *model = Model::Expired;
+            true
+        });
         let mut disks: Vec<_> = stats
             .disks
             .iter()
             .filter_map(|d| Some((d.number()?, d)))
             .collect();
         disks.sort_by_key(|(n, _)| *n);
-        let mut models: Vec<String> = Vec::new();
         for (number, disk) in disks {
             let new = !self.disks.contains_key(&number);
             let entry = self.disks.entry(number).or_insert((Model::Pending, now));
@@ -268,8 +279,14 @@ impl<L: Lookup> Keys<L> {
                 continue;
             };
             let model = model.clone();
-            let nth = models.iter().filter(|m| **m == model).count();
-            models.push(model.clone());
+            // A missing counter for a disk we still know must not renumber its peers.
+            let nth = self
+                .disks
+                .iter()
+                .filter(|(n, (other, _))| {
+                    **n < number && matches!(other, Model::Known(Some(name), _) if *name == model)
+                })
+                .count();
             add(
                 format!("disk:{number}"),
                 Reading {
@@ -287,7 +304,7 @@ impl<L: Lookup> Keys<L> {
 
         let known = |gpus: &Option<(Vec<(String, String)>, Instant)>, luid: &str| {
             gpus.as_ref()
-                .is_some_and(|(list, _)| list.iter().any(|(l, _)| l == luid))
+                .is_some_and(|(list, _)| list.iter().any(|(l, name)| l == luid && !name.is_empty()))
         };
         let unknown = stats.gpus.iter().any(|g| !known(&self.gpus, &g.luid));
         let due = self
@@ -304,6 +321,9 @@ impl<L: Lookup> Keys<L> {
             let mut names: Vec<&str> = Vec::new();
             let mut ordinals: HashMap<&str, usize> = HashMap::new();
             for (luid, name) in list {
+                if ordinals.contains_key(luid.as_str()) {
+                    continue;
+                }
                 let nth = names.iter().filter(|n| **n == name).count();
                 names.push(name);
                 ordinals.insert(luid, nth);
@@ -544,6 +564,29 @@ mod tests {
                 Ask::Gpus
             ]
         );
+    }
+
+    #[test]
+    fn a_late_model_cannot_name_a_reused_disk_number() {
+        let mut fake = Fake {
+            delay: 2,
+            models: HashMap::from([(0, "Old".into())]),
+            ..Fake::default()
+        };
+        let mut keys = Keys::new(&mut fake);
+        let sample = stats(vec![disk("0 C:", 1.)], vec![]);
+        let t = Instant::now();
+        keys.readings(&sample, t);
+        let later = t + DISK_FORGET;
+        keys.readings(&stats(vec![], vec![]), later);
+        keys.readings(&sample, later);
+        // The outstanding lookup completes on the third poll.
+        assert!(!keys.readings(&sample, later).1.contains_key("disk:0"));
+        keys.lookup.models.insert(0, "New".into());
+        for _ in 0..2 {
+            assert!(!keys.readings(&sample, later).1.contains_key("disk:0"));
+        }
+        assert_eq!(keys.readings(&sample, later).1["disk:0"], "disk:New#0");
     }
 
     #[test]

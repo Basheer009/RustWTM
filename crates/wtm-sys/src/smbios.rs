@@ -149,7 +149,7 @@ fn memory_device(f: &[u8], strings: &[u8]) -> MemoryModule {
     };
     let speed = |at: usize, extended: usize| match word(at) {
         None | Some(0) => None,
-        Some(0xFFFF) => dword(extended).filter(|s| *s > 0).map(|s| s & 0x7FFF_FFFF),
+        Some(0xFFFF) => dword(extended).map(|s| s & 0x7FFF_FFFF).filter(|s| *s > 0),
         Some(s) => Some(u32::from(s)),
     };
     MemoryModule {

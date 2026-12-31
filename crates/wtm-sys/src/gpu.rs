@@ -368,7 +368,7 @@ fn add_adapter_memory(out: &mut GpuSample, name: &str, shared: bool, v: i64) {
     } else {
         &mut adapter.dedicated_used
     };
-    *slot = Some(slot.unwrap_or(0) + v.max(0) as u64);
+    *slot = Some(slot.unwrap_or(0).saturating_add(v.max(0) as u64));
 }
 
 /// Adds one instance of the dedicated or shared process memory counter.
@@ -378,9 +378,9 @@ fn add_memory(out: &mut GpuSample, name: &str, shared: bool, v: i64) {
     };
     let usage = out.per_process.entry(pid).or_default();
     if shared {
-        usage.shared_bytes += v.max(0) as u64;
+        usage.shared_bytes = usage.shared_bytes.saturating_add(v.max(0) as u64);
     } else {
-        usage.dedicated_bytes += v.max(0) as u64;
+        usage.dedicated_bytes = usage.dedicated_bytes.saturating_add(v.max(0) as u64);
     }
 }
 
@@ -489,7 +489,8 @@ impl ArrayReader {
 fn parse_engine_instance(name: &str) -> Option<(u32, EngineId, &str)> {
     let pid = parse_pid(name)?;
     let (head, engtype) = name.split_once("_engtype_")?;
-    let mut parts = head.split_once("_luid_")?.1.split('_');
+    let (_, instance) = head.strip_prefix("pid_")?.split_once('_')?;
+    let mut parts = instance.strip_prefix("luid_")?.split('_');
     let hex = |p: Option<&str>| u32::from_str_radix(p?.strip_prefix("0x")?, 16).ok();
     let (high, low) = (hex(parts.next())?, hex(parts.next())?);
     let mut after = |label: &str| match parts.next() {
@@ -498,6 +499,8 @@ fn parse_engine_instance(name: &str) -> Option<(u32, EngineId, &str)> {
     };
     let phys = after("phys")?;
     let eng = after("eng")?;
+    // Fields a newer Windows may add, and a type the driver left empty, still
+    // count: dropping them would hide the load.
     Some((pid, (high, low, phys, eng), engtype))
 }
 
@@ -524,8 +527,22 @@ mod tests {
             "pid_7_luid_0x0_0x1_eng_0_phys_5_engtype_3D",
             "pid_7_luid_zz_0x1_phys_0_eng_5_engtype_3D",
             "pid_7_luid_0x0_0x1_phys_0_eng_5",
+            "pid_7_extra_luid_0x0_0x1_phys_0_eng_5_engtype_Copy",
         ] {
             assert_eq!(parse_engine_instance(odd), None, "{odd}");
+        }
+        for (name, engtype) in [
+            ("pid_7_luid_0x0_0x1_phys_0_eng_5_engtype_", ""),
+            (
+                "pid_7_luid_0x0_0x1_phys_0_eng_5_part_0_engtype_Copy",
+                "Copy",
+            ),
+        ] {
+            assert_eq!(
+                parse_engine_instance(name),
+                Some((7, (0, 1, 0, 5), engtype)),
+                "{name}"
+            );
         }
         assert_eq!(parse_pid("pid_42_luid_0x0_0x1_phys_0"), Some(42));
         assert_eq!(parse_pid("_Total"), None);
@@ -727,6 +744,17 @@ mod tests {
         let c = &s.adapters[2];
         assert_eq!((c.percent, c.dedicated_used), (0.0, Some(0)));
         assert_eq!(s.total_percent, 70.0);
+    }
+
+    #[test]
+    fn memory_counters_saturate_across_instances() {
+        let mut sample = GpuSample::default();
+        for n in [i64::MAX, i64::MAX, 2] {
+            add_memory(&mut sample, "pid_1_luid_0x0_0x1_phys_0", true, n);
+            add_adapter_memory(&mut sample, "luid_0x0_0x1_phys_0", false, n);
+        }
+        assert_eq!(sample.per_process[&1].shared_bytes, u64::MAX);
+        assert_eq!(sample.adapters[0].dedicated_used, Some(u64::MAX));
     }
 
     #[test]

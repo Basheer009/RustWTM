@@ -256,7 +256,10 @@ pub fn sort_processes(procs: &mut [ProcessInfo], key: SortKey) {
     }
     procs.sort_by(|a, b| {
         let primary = match key {
-            SortKey::Cpu => b.cpu_percent.total_cmp(&a.cpu_percent),
+            SortKey::Cpu => {
+                let load = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+                load(b.cpu_percent).total_cmp(&load(a.cpu_percent))
+            }
             SortKey::Memory => b.private_working_set.cmp(&a.private_working_set),
             SortKey::Disk => b.io_rate().total_cmp(&a.io_rate()),
             SortKey::Pid => Ordering::Equal,
