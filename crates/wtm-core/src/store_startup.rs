@@ -16,6 +16,7 @@
 //! the numbers of the documented `StartupTaskState`. That place is not
 //! documented itself, so it is only read here, never written.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use winreg::RegKey;
@@ -34,9 +35,43 @@ pub(crate) fn entries() -> Vec<StartupEntry> {
     else {
         return Vec::new();
     };
-    states(&apps)
-        .iter()
-        .filter_map(|(family, task, state)| entry(family, task, *state))
+    distinct(
+        states(&apps)
+            .iter()
+            .filter_map(|(family, task, state)| {
+                let package = family.rsplit_once('_')?.0.to_owned();
+                Some((package, task.clone(), entry(family, task, *state)?))
+            })
+            .collect(),
+    )
+}
+
+/// The entries (each with its package and task id) under a name of their own:
+/// lists tell them apart by it. Two apps may share one, and an app may have
+/// several tasks without a name.
+fn distinct(found: Vec<(String, String, StartupEntry)>) -> Vec<StartupEntry> {
+    let mut names = HashMap::new();
+    let mut in_package = HashMap::new();
+    for (package, _, e) in &found {
+        let name = e.name.to_lowercase();
+        *in_package
+            .entry((name.clone(), package.clone()))
+            .or_insert(0) += 1;
+        *names.entry(name).or_insert(0) += 1;
+    }
+    found
+        .into_iter()
+        .map(|(package, task, mut e)| {
+            let name = e.name.to_lowercase();
+            if names[&name] > 1 {
+                e.name = if in_package[&(name, package.clone())] > 1 {
+                    format!("{} ({package}, {task})", e.name)
+                } else {
+                    format!("{} ({package})", e.name)
+                };
+            }
+            e
+        })
         .collect()
 }
 
@@ -339,6 +374,40 @@ mod tests {
             assert_eq!(text.as_deref(), Some("Example"), "{raw}");
         }
         assert_eq!(shown_text("é", "P", none).as_deref(), Some("é"));
+    }
+
+    #[test]
+    fn tasks_with_the_same_name_can_be_told_apart() {
+        let found = [
+            ("A", "One", "Suite"),
+            ("A", "Two", "suite"),
+            ("B", "X", "Other"),
+            ("C", "X", "Chat"),
+            ("D", "X", "Chat"),
+        ]
+        .map(|(package, task, name)| {
+            let entry = StartupEntry {
+                name: name.into(),
+                command: String::new(),
+                scope: StartupScope::CurrentUser,
+                source: StartupSource::StoreApp,
+                enabled: true,
+                publisher: None,
+            };
+            (package.to_owned(), task.to_owned(), entry)
+        })
+        .to_vec();
+        let names: Vec<_> = distinct(found).into_iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Suite (A, One)",
+                "suite (A, Two)",
+                "Other",
+                "Chat (C)",
+                "Chat (D)"
+            ]
+        );
     }
 
     #[test]
