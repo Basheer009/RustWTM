@@ -19,7 +19,7 @@ pub fn section(changelog: &str, version: &str) -> Option<(String, Vec<Group>)> {
     let mut lines = changelog.lines();
     let heading = lines.find(|l| {
         l.strip_prefix("## [")
-            .and_then(|rest| rest.split(']').next())
+            .and_then(|rest| rest.split_once(']').map(|(v, _)| v))
             .is_some_and(|v| v == version)
     })?;
     let date = heading
@@ -40,10 +40,15 @@ pub fn section(changelog: &str, version: &str) -> Option<(String, Vec<Group>)> {
             } else if !text.is_empty()
                 && let Some(last) = group.entries.last_mut()
             {
-                last.push(' ');
+                if !last.is_empty() {
+                    last.push(' ');
+                }
                 last.push_str(text);
             }
         }
+    }
+    for group in &mut groups {
+        group.entries.retain(|e| !e.is_empty());
     }
     groups.retain(|g| !g.entries.is_empty());
     Some((date, groups))
@@ -76,30 +81,48 @@ fn group_title(title: &str) -> &str {
 /// `**bold**`, `*emphasis*`, `` `code` `` spans and `[text](target)` links of
 /// an entry as plain text; a link shows its text.
 fn plain(entry: &str) -> String {
-    let text = entry.replace("**", "").replace(['*', '`'], "");
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let link = after.find("](").and_then(|close| {
-            let shown = &after[..close];
-            let end = after[close + 2..].find(')')?;
-            // Not a link: brackets inside, as in a TOML table name.
-            (!shown.contains(['[', ']'])).then_some((close, close + 2 + end + 1))
-        });
-        match link {
-            Some((close, next)) => {
-                out.push_str(&rest[..open]);
-                out.push_str(&after[..close]);
-                rest = &after[next..];
-            }
-            None => {
-                out.push_str(&rest[..=open]);
-                rest = after;
+    let mut out = String::with_capacity(entry.len());
+    let mut rest = entry;
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        if ch == '`'
+            && let Some((code, tail)) = rest.split_once('`')
+        {
+            out.push_str(code);
+            rest = tail;
+            continue;
+        }
+        if ch == '*' {
+            let (start, marker) = rest.strip_prefix('*').map_or((rest, "*"), |s| (s, "**"));
+            if let Some((body, tail)) = start.split_once(marker)
+                && !body.is_empty()
+                && body.trim() == body
+            {
+                out.push_str(&plain(body));
+                rest = tail;
+                continue;
             }
         }
+        if ch == '['
+            && let Some((shown, target)) = rest.split_once("](")
+            && !shown.contains(['[', ']'])
+        {
+            let mut depth = 1;
+            if let Some(end) = target.find(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            }) {
+                out.push_str(&plain(shown));
+                rest = &target[end + 1..];
+                continue;
+            }
+        }
+        out.push(ch);
     }
-    out.push_str(rest);
     out
 }
 

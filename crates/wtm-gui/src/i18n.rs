@@ -218,6 +218,7 @@ impl Language {
             "de" => Self::German,
             "fr" => Self::French,
             "es" => Self::Spanish,
+            "zh" if rest.clone().next() == Some("hans") => Self::ChineseSimplified,
             "zh" if rest.any(|p| matches!(p, "hant" | "tw" | "hk" | "mo")) => {
                 Self::ChineseTraditional
             }
@@ -243,6 +244,7 @@ impl Language {
             "uk" => Self::Ukrainian,
             "nl" => Self::Dutch,
             // The catalog is Gurmukhi; Shahmukhi (Pakistan) is right-to-left.
+            "pa" if rest.clone().next() == Some("guru") => Self::Punjabi,
             "pa" if rest.any(|p| matches!(p, "arab" | "pk")) => Self::English,
             "pa" => Self::Punjabi,
             _ => Self::English,
@@ -376,12 +378,16 @@ pub fn message(english: &str) -> std::borrow::Cow<'_, str> {
     let language = index();
     if language == 0 {
         // The service names priority classes as Windows' API does.
-        if english.contains("BelowNormal") || english.contains("AboveNormal") {
-            return Cow::Owned(
-                english
-                    .replace("BelowNormal", "below normal")
-                    .replace("AboveNormal", "above normal"),
-            );
+        for (class, label) in [
+            ("BelowNormal", "below normal"),
+            ("AboveNormal", "above normal"),
+        ] {
+            if let Some((before, after)) = english.split_once(class)
+                && (before.is_empty() || before.ends_with("priority ") || before.ends_with(": "))
+                && (after.is_empty() || after.starts_with([',', ';', ' ']))
+            {
+                return Cow::Owned(format!("{before}{label}{after}"));
+            }
         }
         return Cow::Borrowed(english);
     }
@@ -415,7 +421,10 @@ pub fn message(english: &str) -> std::borrow::Cow<'_, str> {
 /// stay as they are.
 pub fn message_with_detail(english: &str) -> String {
     match english.split_once('\n') {
-        Some((head, detail)) => format!("{}\n{detail}", message(head)),
+        Some((head, detail)) => match head.strip_suffix('\r') {
+            Some(line) => format!("{}\r\n{detail}", message(line)),
+            None => format!("{}\n{detail}", message(head)),
+        },
         None => message(english).into_owned(),
     }
 }
@@ -517,6 +526,14 @@ fn message_at_depth(english: &str, depth: usize) -> std::borrow::Cow<'_, str> {
             // in Turkish. Versions and addresses have more than one.
             for value in &mut values {
                 if is_plain_decimal(value) {
+                    if matches!(
+                        *key,
+                        "rule '{0}'"
+                            | "blocked from starting: {0}"
+                            | "Cooling {0}: control failed: {1}"
+                    ) {
+                        continue;
+                    }
                     *value = decimal(std::mem::take(value));
                 }
             }
@@ -994,6 +1011,14 @@ mod tests {
     fn english_names_priority_classes_in_words() {
         let _scope = scope(Language::English);
         assert_eq!(
+            message("blocked from starting: BelowNormal.exe"),
+            "blocked from starting: BelowNormal.exe"
+        );
+        assert_eq!(
+            message("applied on retry: BelowNormal, efficiency mode"),
+            "applied on retry: below normal, efficiency mode"
+        );
+        assert_eq!(
             message("Governor: priority BelowNormal (system CPU 98%)"),
             "Governor: priority below normal (system CPU 98%)"
         );
@@ -1094,6 +1119,7 @@ mod tests {
             ("ja-JP", Language::Japanese),
             ("zh-CN", Language::ChineseSimplified),
             ("zh-Hans-SG", Language::ChineseSimplified),
+            ("zh-Hans-HK", Language::ChineseSimplified),
             ("zh-TW", Language::ChineseTraditional),
             ("zh_HK", Language::ChineseTraditional),
             ("zh-Hant", Language::ChineseTraditional),
@@ -1107,6 +1133,7 @@ mod tests {
             ("hi-IN", Language::Hindi),
             ("pa-IN", Language::Punjabi),
             ("pa-Guru-IN", Language::Punjabi),
+            ("pa-Guru-PK", Language::Punjabi),
             ("pa-Arab-PK", Language::English),
             ("ar-SA", Language::English),
             ("he-IL", Language::English),
@@ -1171,6 +1198,12 @@ mod tests {
     #[test]
     fn a_refusal_detail_stays_under_its_translated_message() {
         let _scope = scope(Language::Turkish);
+        assert_eq!(
+            message_with_detail("Sensors: readings resumed\r\ndetail"),
+            "Sensörler: okuma yeniden başladı\r\ndetail"
+        );
+        assert!(message("rule '1.2'").contains("'1.2'"));
+        assert!(message("Cooling CPU Fan: control failed: 12.5").ends_with("12.5"));
         let head =
             "Task Manager replacement requires an administrator-protected RustWTM installation";
         assert_ne!(tr(head), head, "the first line has a translation");

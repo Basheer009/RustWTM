@@ -19,6 +19,24 @@ All notable changes to this project are documented here. The format follows
 - The script of a Node process is named correctly when an option before it is
   written with underscores, such as `--redirect_warnings`.
 - The command line refuses percentages just above 100, such as `100.000001`.
+- Changing a rule, limit, pin or preset in the app keeps the comments you wrote
+  in `config.toml`. When two rules share a name, removing one no longer removes
+  both: the app asks you to give them different names first.
+- **Telegram**: replies with very long process names are cut to the size
+  Telegram accepts, `/info` with several exact matches lists only those, and
+  the buttons always show the PID.
+- **Disk activity by file**: when Windows reuses a file handle's address, the
+  earlier transfers stay with the earlier file.
+- A disk that takes the number of a removed one no longer gets the old disk's
+  name in the history.
+- The CPU temperature next to the clock is never taken from a graphics
+  processor.
+- **MCP server**: malformed requests get the matching error, and clients that
+  send no arguments as `null` are still answered.
+- **AI assistant**: reasoning that a local model never closes is not shown as
+  its answer, and a refusal is always shown as one.
+- Startup impact reads Windows' reports with comments, single quotes and
+  numeric character references too.
 
 ## [0.47.0] - 2026-12-30
 

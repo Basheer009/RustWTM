@@ -139,7 +139,12 @@ fn temperature<'a>(
             if prefs.sensor.is_empty() {
                 let id = s.id.to_ascii_lowercase();
                 let device = s.device.to_ascii_lowercase();
-                id.contains("cpu") || device.contains("cpu") || device.contains("processor")
+                // A graphics processor may also have "processor" in its name.
+                !id.contains("gpu")
+                    && !id.starts_with("nvidia/")
+                    && (id.contains("cpu")
+                        || device.contains("cpu")
+                        || device.contains("processor"))
             } else {
                 s.id == prefs.sensor
             }
@@ -479,7 +484,13 @@ mod tests {
         prefs.sensor.clear();
         report.sensors.remove(0);
         assert!(temperature(&report, &prefs, 1000).is_none());
+        report.sensors[0].device = "Graphics Processor".into();
+        assert!(temperature(&report, &prefs, 1000).is_none());
         prefs.sensor = "/gpu/temperature".into();
+        assert_eq!(
+            temperature(&report, &prefs, 1000).unwrap().value,
+            Some(95.0)
+        );
         report.sensors[0].value = Some(f32::NAN);
         assert!(temperature(&report, &prefs, 1000).is_none());
     }
