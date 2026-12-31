@@ -297,13 +297,9 @@ impl Toolbox {
                     .and_then(Value::as_u64)
                     .unwrap_or(20)
                     .clamp(1, 200);
-                let filter = args
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_lowercase();
+                let filter = args.get("name").and_then(Value::as_str).unwrap_or("");
                 let snap = self.snapshot()?;
-                Ok(listing(&snap, sort, limit as usize, &filter))
+                Ok(listing(&snap, sort, limit as usize, filter))
             }
             "process_details" => {
                 let t = self.target(args)?;
@@ -596,18 +592,22 @@ pub fn overview_text(snap: &Snapshot) -> String {
 
 /// Processes sorted by `sort`, at most `limit`, names containing `filter`.
 pub fn listing(snap: &Snapshot, sort: &str, limit: usize, filter: &str) -> String {
+    let filter = filter.to_lowercase();
     let mut procs: Vec<&ProcessInfo> = snap
         .processes
         .iter()
-        .filter(|p| p.pid != 0 && p.name.to_lowercase().contains(filter))
+        .filter(|p| p.pid != 0 && p.name.to_lowercase().contains(&filter))
         .collect();
     let key = |p: &ProcessInfo| match sort {
-        "memory" => p.private_working_set as f64,
         "disk" => p.io_rate(),
         "network" => p.net_rate(),
-        _ => f64::from(p.cpu_percent),
+        _ => f64::from(clean_pct(p.cpu_percent)),
     };
-    procs.sort_by(|a, b| key(b).total_cmp(&key(a)));
+    if sort == "memory" {
+        procs.sort_by_key(|p| std::cmp::Reverse(p.private_working_set));
+    } else {
+        procs.sort_by(|a, b| key(b).total_cmp(&key(a)));
+    }
     let mut lines: Vec<String> = procs
         .into_iter()
         .take(limit)
@@ -642,6 +642,9 @@ pub fn process_line(p: &ProcessInfo, net: bool) -> String {
 /// The parent of `p` in `procs`: the process with its parent PID that was
 /// started before it (a later one only took a freed PID).
 fn parent_of<'a>(p: &ProcessInfo, procs: &'a [ProcessInfo]) -> Option<&'a ProcessInfo> {
+    if p.parent_pid == 0 {
+        return None;
+    }
     procs
         .iter()
         .find(|q| q.pid == p.parent_pid && q.pid != p.pid && q.create_time <= p.create_time)
@@ -862,7 +865,7 @@ pub fn process_tree(t: &ProcessRef, procs: &[ProcessInfo]) -> String {
         return format!("PID {} is no longer running", t.pid);
     };
     let mut chain = vec![me];
-    while chain.len() < 16 {
+    loop {
         match parent_of(chain[chain.len() - 1], procs) {
             Some(parent) if !chain.iter().any(|c| c.pid == parent.pid) => chain.push(parent),
             _ => break,
@@ -872,7 +875,7 @@ pub fn process_tree(t: &ProcessRef, procs: &[ProcessInfo]) -> String {
     for (depth, p) in chain.iter().rev().enumerate() {
         out.push_str(&format!(
             "{}{} (PID {})\n",
-            "  ".repeat(depth),
+            "  ".repeat(depth.min(16)),
             p.name,
             p.pid
         ));

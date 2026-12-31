@@ -213,17 +213,27 @@ impl<T: Transport> Client<T> {
     pub fn models(&self) -> Result<Vec<String>, String> {
         let url = format!("{}/models", self.cfg.base_url());
         let reply = self.send("GET", &url, None, &[])?;
-        let mut ids: Vec<String> = reply["data"]
+        let list = reply["data"]
             .as_array()
             .or_else(|| reply["models"].as_array())
-            .map(|list| {
-                list.iter()
-                    .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
-                    // Gemini names them `models/…`; requests take the bare ID.
-                    .map(|id| id.strip_prefix("models/").unwrap_or(id).to_owned())
-                    .collect()
+            .ok_or("the provider returned no model list")?;
+        let mut ids: Vec<String> = list
+            .iter()
+            .filter_map(|m| {
+                [&m["id"], &m["name"]]
+                    .into_iter()
+                    .filter_map(Value::as_str)
+                    .map(|id| {
+                        if self.cfg.provider == ProviderKind::Gemini {
+                            id.strip_prefix("models/").unwrap_or(id)
+                        } else {
+                            id
+                        }
+                    })
+                    .find(|id| !id.trim().is_empty())
+                    .map(str::to_owned)
             })
-            .unwrap_or_default();
+            .collect();
         ids.sort();
         ids.dedup();
         Ok(ids)
@@ -339,6 +349,12 @@ pub fn parse_openai(reply: &Value) -> Result<Answer, String> {
         return Err("the provider's content filter withheld the answer".into());
     }
     let message = &choice["message"];
+    if let Some(refusal) = message["refusal"].as_str().filter(|r| !r.trim().is_empty()) {
+        return Err(format!(
+            "the model declined to answer: {}",
+            snippet(refusal)
+        ));
+    }
     let text = match &message["content"] {
         Value::String(s) => s.clone(),
         // Some servers send content as parts.
@@ -351,12 +367,6 @@ pub fn parse_openai(reply: &Value) -> Result<Answer, String> {
     };
     let text = strip_think(&text).trim().to_owned();
     if text.is_empty() {
-        if let Some(refusal) = message["refusal"].as_str().filter(|r| !r.trim().is_empty()) {
-            return Err(format!(
-                "the model declined to answer: {}",
-                snippet(refusal)
-            ));
-        }
         return Err(match finish {
             "length" => "the answer ran out of room before it began; raise the token limit".into(),
             _ => "the model returned no text".into(),
@@ -374,11 +384,14 @@ pub fn parse_openai(reply: &Value) -> Result<Answer, String> {
 /// Local reasoning models (DeepSeek-R1, Qwen…) put their thinking in
 /// `<think>…</think>` ahead of the answer.
 fn strip_think(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    match trimmed.strip_prefix("<think>") {
-        Some(rest) => rest.split_once("</think>").map_or(text, |(_, after)| after),
-        None => text,
+    let mut answer = text.trim_start();
+    while let Some(rest) = answer.strip_prefix("<think>") {
+        let Some((_, after)) = rest.split_once("</think>") else {
+            return "";
+        };
+        answer = after.trim_start();
     }
+    answer
 }
 
 /// A provider error as one readable line, never the whole body.
@@ -386,10 +399,11 @@ fn error_text(status: u16, body: &[u8]) -> String {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let message = parsed.as_ref().and_then(|v| {
         // `{"error":{"message":…}}`, a list of those, or `{"error":"…"}`.
-        let e = match v {
-            Value::Array(list) => &list.first()?["error"],
-            _ => &v["error"],
+        let v = match v {
+            Value::Array(list) => list.first()?,
+            _ => v,
         };
+        let e = &v["error"];
         e["message"]
             .as_str()
             .or_else(|| e.as_str())

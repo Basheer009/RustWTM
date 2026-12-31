@@ -49,6 +49,7 @@ impl Server {
             // Some clients send `null` where there are none.
             None | Some(Value::Null) => Value::Null,
             Some(p) if p.is_object() => p.clone(),
+            Some(_) if !method.is_string() || message["jsonrpc"] != "2.0" => Value::Null,
             Some(_) => {
                 return Some(json!({
                     "jsonrpc": "2.0",
@@ -69,6 +70,13 @@ impl Server {
                 -32600,
                 "invalid request: `method` must be a string".to_owned(),
             )),
+            Some("initialize")
+                if params
+                    .get("protocolVersion")
+                    .is_some_and(|v| !v.is_string()) =>
+            {
+                Err((-32602, "`protocolVersion` must be a string".to_owned()))
+            }
             Some("initialize") => Ok(self.initialize(&params)),
             Some("ping") => Ok(json!({})),
             Some("tools/list") => Ok(json!({ "tools": self.tools.tools() })),
@@ -115,7 +123,14 @@ impl Server {
         if !self.tools.knows(name) {
             return Err((-32602, format!("unknown tool: {name}")));
         }
-        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        let args = params
+            .get("arguments")
+            .filter(|a| !a.is_null())
+            .cloned()
+            .unwrap_or(json!({}));
+        if !args.is_object() {
+            return Err((-32602, "tool arguments must be an object".into()));
+        }
         Ok(match self.tools.run(name, &args) {
             Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
             Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
@@ -145,6 +160,12 @@ fn prompts() -> Vec<Value> {
 }
 
 fn prompt(params: &Value) -> Result<Value, (i64, String)> {
+    if params
+        .get("arguments")
+        .is_some_and(|a| !a.is_object() && !a.is_null())
+    {
+        return Err((-32602, "prompt arguments must be an object".into()));
+    }
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let text = match name {
         "explain_process" => {
@@ -260,6 +281,27 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn missing_or_null_arguments_are_none_and_others_must_be_objects() {
+        let ask = |method: &str, name: &str, arguments: Value| json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"name":name,"arguments":arguments}});
+        let replies = talk(
+            &[
+                ask("tools/call", "list_processes", Value::Null),
+                ask("prompts/get", "explain_process", Value::Null),
+                ask("tools/call", "list_processes", json!([1])),
+                ask("prompts/get", "explain_process", json!("x")),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
+            ],
+            false,
+        );
+        assert!(replies[0]["result"]["content"].is_array(), "{replies:#?}");
+        let message = replies[1]["error"]["message"].as_str().unwrap_or_default();
+        assert!(!message.contains("must be an object"), "{replies:#?}");
+        for reply in &replies[2..] {
+            assert_eq!(reply["error"]["code"], -32602, "{replies:#?}");
+        }
     }
 
     #[test]

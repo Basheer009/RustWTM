@@ -105,8 +105,11 @@ fn api_result(status: u16, body: &[u8]) -> Result<Value, ApiError> {
     }
     let reply: Value =
         serde_json::from_slice(body).map_err(|e| ApiError::Other(format!("HTTP {status}: {e}")))?;
-    if reply["ok"] == true {
-        Ok(reply["result"].clone())
+    if (200..300).contains(&status) && reply["ok"] == true {
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| ApiError::Other("Missing Telegram result".into()))
     } else {
         Err(ApiError::Other(
             reply["description"]
@@ -349,12 +352,38 @@ fn pre(lines: &[String]) -> String {
 
 /// At most `n` characters, with an ellipsis when cut.
 fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
+    if n == 0 {
+        String::new()
+    } else if s.chars().count() <= n {
         s.to_owned()
     } else {
         let cut: String = s.chars().take(n.saturating_sub(1)).collect();
         format!("{cut}…")
     }
+}
+
+// Budget after escaping, but never cut through an HTML entity or a Unicode character.
+fn escaped_clip(s: &str, budget: usize) -> String {
+    let escaped = esc(s);
+    if escaped.len() <= budget {
+        return escaped;
+    }
+    let mut cut = escaped.floor_char_boundary(budget.saturating_sub('…'.len_utf8()));
+    if let Some(at) = escaped[..cut].rfind('&')
+        && !escaped[at..cut].contains(';')
+    {
+        cut = at;
+    }
+    format!("{}…", &escaped[..cut])
+}
+
+fn confirmation_names(targets: &[&ProcessInfo]) -> String {
+    targets
+        .iter()
+        .take(8)
+        .map(|p| who(&escaped_clip(&p.name, 220), p.pid))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn ago(unix_ms: u64) -> String {
@@ -805,7 +834,8 @@ impl<A: Api, H: Host> Bot<A, H> {
         let mut lines = vec![
             format!(
                 "CPU      {:.0}% of {} logical processors",
-                s.cpu_percent, s.logical_cpus
+                clean_cpu(s.cpu_percent),
+                s.logical_cpus
             ),
             format!(
                 "Memory   {} of {} ({mem_pct:.0}%)",
@@ -817,7 +847,7 @@ impl<A: Api, H: Host> Bot<A, H> {
                 format_bytes(commit_used as f64),
                 format_bytes(s.commit_limit as f64)
             ),
-            format!("GPU      {:.0}%", s.gpu_percent),
+            format!("GPU      {:.0}%", clean_cpu(s.gpu_percent)),
             format!(
                 "Network  ↓ {}  ↑ {}",
                 rate(s.net_rx_rate),
@@ -832,7 +862,8 @@ impl<A: Api, H: Host> Bot<A, H> {
         for d in &s.disks {
             lines.push(format!(
                 "Disk {:<4} {:.0}% active",
-                d.name, d.active_percent
+                d.name,
+                clean_cpu(d.active_percent)
             ));
         }
         lines.push(format!(
@@ -866,7 +897,10 @@ impl<A: Api, H: Host> Bot<A, H> {
             .take(8)
             .map(|p| {
                 (
-                    format!("✖ {}", clip(&who(&p.name, p.pid), 28)),
+                    format!(
+                        "✖ {}",
+                        who(&clip(&p.name, 25 - p.pid.to_string().len()), p.pid)
+                    ),
                     format!("e:{}:{}", p.pid, p.create_time),
                 )
             })
@@ -918,7 +952,7 @@ impl<A: Api, H: Host> Bot<A, H> {
             return Reply::text("Which processes? e.g. /find chrome");
         }
         let needle = arg.to_lowercase();
-        let mut list: Vec<&ProcessInfo> = procs
+        let list: Vec<&ProcessInfo> = procs
             .iter()
             .filter(|p| p.pid > 0 && p.name.to_lowercase().contains(&needle))
             .collect();
@@ -928,6 +962,10 @@ impl<A: Api, H: Host> Bot<A, H> {
                 esc(&clip(arg, 64))
             ));
         }
+        Self::matches_reply(list, arg, can_control)
+    }
+
+    fn matches_reply(mut list: Vec<&ProcessInfo>, arg: &str, can_control: bool) -> Reply {
         list.sort_by(|a, b| clean_cpu(b.cpu_percent).total_cmp(&clean_cpu(a.cpu_percent)));
         let total = list.len();
         let memory: u64 = list
@@ -988,14 +1026,25 @@ impl<A: Api, H: Host> Bot<A, H> {
             Err(e) => return Reply::text(e),
         };
         if list.len() > 1 {
-            return self.find(procs, arg, can_control);
+            return Self::matches_reply(list, arg, can_control);
         }
         let p = list[0];
         let parent = procs
             .iter()
-            .find(|q| q.pid == p.parent_pid && q.create_time <= p.create_time)
+            .find(|q| {
+                q.pid != 0
+                    && q.pid != p.pid
+                    && q.pid == p.parent_pid
+                    && q.create_time <= p.create_time
+            })
             .map_or_else(
-                || format!("{} (exited)", p.parent_pid),
+                || {
+                    if p.parent_pid == 0 || p.parent_pid == p.pid {
+                        "unknown".to_owned()
+                    } else {
+                        format!("{} (exited)", p.parent_pid)
+                    }
+                },
                 |q| who(&q.name, q.pid),
             );
         let mut lines = vec![
@@ -1010,7 +1059,7 @@ impl<A: Api, H: Host> Bot<A, H> {
                 rate(p.io_write_rate)
             ),
         ];
-        if p.gpu_percent > 0.0 {
+        if clean_cpu(p.gpu_percent) > 0.0 {
             lines.push(format!("GPU      {:.0}%", p.gpu_percent));
         }
         if let Some(path) = self.host.image_path(p) {
@@ -1071,7 +1120,7 @@ impl<A: Api, H: Host> Bot<A, H> {
             .take(10)
             .map(|p| self.add_wait(chat, ProcessRef::from(*p)))
             .collect();
-        Reply::text(esc(&lines.join("\n")))
+        Reply::text(escaped_clip(&lines.join("\n"), MAX_TEXT))
     }
 
     /// Tells chats about the processes they wait for that have exited.
@@ -1128,7 +1177,7 @@ impl<A: Api, H: Host> Bot<A, H> {
         let mut notes_text: String = notes
             .iter()
             .take(10)
-            .map(|n| format!("\n{}", esc(n)))
+            .map(|n| format!("\n{}", escaped_clip(n, 150)))
             .collect();
         if notes.len() > 10 {
             notes_text.push_str(&format!("\n…and {} more", notes.len() - 10));
@@ -1147,12 +1196,9 @@ impl<A: Api, H: Host> Bot<A, H> {
                 mem(p)
             )
         } else {
-            let memory: u64 = targets.iter().map(|p| p.private_working_set).sum();
-            let names: Vec<String> = targets
+            let memory = targets
                 .iter()
-                .take(8)
-                .map(|p| who(&p.name, p.pid))
-                .collect();
+                .fold(0u64, |sum, p| sum.saturating_add(p.private_working_set));
             let more = if targets.len() > 8 {
                 format!(" and {} more", targets.len() - 8)
             } else {
@@ -1162,7 +1208,7 @@ impl<A: Api, H: Host> Bot<A, H> {
                 "End these <b>{}</b> processes ({})? {}{more}",
                 targets.len(),
                 format_bytes(memory as f64),
-                esc(&names.join(", "))
+                confirmation_names(&targets)
             )
         };
         let tree_text = if tree {
@@ -1229,11 +1275,11 @@ impl<A: Api, H: Host> Bot<A, H> {
             1 => format!("✅ Ended {}.", esc(&ended[0])),
             n => format!(
                 "✅ Ended {n} processes: {}.",
-                esc(&clip(&ended.join(", "), 1500))
+                escaped_clip(&ended.join(", "), 1800)
             ),
         };
         for f in failed.iter().take(10) {
-            text.push_str(&format!("\n❌ {}", esc(f)));
+            text.push_str(&format!("\n❌ {}", escaped_clip(f, 175)));
         }
         text
     }
@@ -1276,7 +1322,7 @@ impl<A: Api, H: Host> Bot<A, H> {
         let mut notes_text: String = notes
             .iter()
             .take(10)
-            .map(|n| format!("\n{}", esc(n)))
+            .map(|n| format!("\n{}", escaped_clip(n, 150)))
             .collect();
         if notes.len() > 10 {
             notes_text.push_str(&format!("\n…and {} more", notes.len() - 10));
@@ -1284,11 +1330,6 @@ impl<A: Api, H: Host> Bot<A, H> {
         if command == Command::Suspend && targets.len() > 1 {
             let id = self.next_pending;
             self.next_pending += 1;
-            let names: Vec<String> = targets
-                .iter()
-                .take(8)
-                .map(|p| who(&p.name, p.pid))
-                .collect();
             let more = if targets.len() > 8 {
                 format!(" and {} more", targets.len() - 8)
             } else {
@@ -1297,7 +1338,7 @@ impl<A: Api, H: Host> Bot<A, H> {
             let text = format!(
                 "Suspend these <b>{}</b> processes? {}{more}{notes_text}",
                 targets.len(),
-                esc(&names.join(", "))
+                confirmation_names(&targets)
             );
             self.pending.insert(
                 id,
@@ -1321,12 +1362,15 @@ impl<A: Api, H: Host> Bot<A, H> {
         let lines: Vec<String> = targets
             .iter()
             .take(50)
-            .map(|p| esc(&self.pause(&ProcessRef::from(*p), command)))
+            .map(|p| self.pause(&ProcessRef::from(*p), command))
             .collect();
         Reply::text(
-            format!("{}{notes_text}", lines.join("\n"))
-                .trim()
-                .to_owned(),
+            format!(
+                "{}{notes_text}",
+                escaped_clip(&lines.join("\n"), MAX_TEXT - notes_text.len())
+            )
+            .trim()
+            .to_owned(),
         )
     }
 
@@ -1474,10 +1518,10 @@ impl<A: Api, H: Host> Bot<A, H> {
             text.push_str(&format!(
                 "⚠️ <b>{}</b> copies of <b>{}</b> · {:.0}% CPU · {}\nStarted by {}\n",
                 s.members.len(),
-                esc(&s.name),
+                escaped_clip(&s.name, 300),
                 s.cpu_percent,
                 format_bytes(s.memory as f64),
-                esc(&s.parents_text())
+                escaped_clip(&s.parents_text(), 300)
             ));
             if can_control {
                 let id = self.next_pending;
@@ -2414,6 +2458,9 @@ mod tests {
 
     #[test]
     fn commands_are_parsed() {
+        assert!(api_result(500, br#"{"ok":true,"result":[]}"#).is_err());
+        assert!(api_result(200, br#"{"ok":true}"#).is_err());
+        assert_eq!(clip("abc", 0), "");
         assert_eq!(
             parse_command("/top@RustWtmBot 15"),
             Some(("top".into(), "15".into()))
@@ -2458,6 +2505,42 @@ mod tests {
                 .any(|e| e.message.contains("chat 7 (@ersin)"))
         );
         assert_eq!(b.offset, 3, "updates are acknowledged");
+    }
+
+    #[test]
+    fn info_does_not_expand_multiple_exact_matches_to_a_substring_search() {
+        let (b, _) = bot(false);
+        let list = [
+            proc(10, "test.exe", 1.),
+            proc(11, "TEST.exe", 1.),
+            proc(12, "contest.exe", 1.),
+        ];
+        let text = b.info(&list, "test", false).text;
+        assert!(text.contains("<b>2</b> matching"));
+        assert!(!text.contains("contest.exe"));
+    }
+
+    #[test]
+    fn long_process_names_fit_html_replies_and_keep_button_pids() {
+        let (mut b, _) = bot(true);
+        let name = format!("{}.exe", "&".repeat(200));
+        let entries: Vec<_> = (100..110).map(|p| proc(p, &name, 1.)).collect();
+        let refs: Vec<_> = entries.iter().collect();
+        let replies = [
+            b.wait_cmd(ME, &entries, &name),
+            b.ask_end(ME, &refs, false, vec![name.clone(); 10]),
+            b.pause_cmd(ME, &entries, &name, Command::Suspend),
+            b.pause_cmd(ME, &entries, &name, Command::Resume),
+        ];
+        for reply in replies {
+            assert!(reply.text.len() <= MAX_TEXT);
+            assert!(!reply.text.replace("&amp;", "").contains('&'));
+        }
+        assert!(
+            Bot::<FakeApi, FakeHost>::end_buttons(&refs)[0][0]
+                .0
+                .contains("(100)")
+        );
     }
 
     #[test]
