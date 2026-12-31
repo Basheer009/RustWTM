@@ -169,6 +169,26 @@ pub fn set_preset(text: &str, preset: Preset) -> Result<String, String> {
         .ok_or("`governor` must be a table")?;
     let mut set = |key: &str, mut value: toml_edit::Value| {
         if let Some(old) = table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+            // The new steps may differ in number and meaning. Keep notes together
+            // at the end of the array instead of attaching them to a different step.
+            if let (Some(before), Some(after)) = (old.as_array(), value.as_array_mut()) {
+                let mut notes = String::new();
+                for part in before
+                    .iter()
+                    .flat_map(|v| [v.decor().prefix(), v.decor().suffix()])
+                    .flatten()
+                    .chain(std::iter::once(before.trailing()))
+                {
+                    if let Some(text) = part.as_str().filter(|s| s.contains('#')) {
+                        notes.push_str(text.trim_end());
+                        notes.push('\n');
+                    }
+                }
+                if !notes.is_empty() {
+                    after.set_trailing_comma(true);
+                    after.set_trailing(notes);
+                }
+            }
             *value.decor_mut() = old.decor().clone();
             *old = value;
         } else {
@@ -207,6 +227,18 @@ mod tests {
             (out.contains("# my note"), out.contains("# threshold")),
             (true, true)
         );
+    }
+
+    #[test]
+    fn preset_keeps_the_notes_between_ladder_steps() {
+        let text = "[governor]\nladder = [ # steps\n  \"eco_qos\", # gentle\n  # last\n]\n";
+        Config::from_toml(text).unwrap();
+        let out = set_preset(text, Preset::Strict).unwrap();
+        let set = Config::from_toml(&out).unwrap();
+        assert_eq!(Preset::of(&set.governor), Some(Preset::Strict), "{out}");
+        for note in ["# steps", "# gentle", "# last"] {
+            assert_eq!(out.matches(note).count(), 1, "{out}");
+        }
     }
 
     #[test]

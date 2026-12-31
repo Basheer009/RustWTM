@@ -352,7 +352,11 @@ pub fn set_app_limit(text: &str, limit: &AppLimit) -> Result<String, String> {
     };
     let found = limits.iter().position(same);
     match found {
-        Some(i) => *limits.get_mut(i).expect("found above") = table,
+        Some(i) => {
+            let old = limits.get_mut(i).expect("found above");
+            *table.decor_mut() = old.decor().clone();
+            *old = table;
+        }
         None => limits.push(table),
     }
     Ok(doc.to_string())
@@ -374,14 +378,20 @@ pub fn remove_app_limit(text: &str, name: &str, scope: LimitScope) -> Result<Str
         .get_mut("limit")
         .and_then(|i| i.as_array_of_tables_mut())
     {
+        let before = limits.len();
         limits.retain(|t| {
             let n = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let s = t.get("scope").and_then(|v| v.as_str()).unwrap_or("group");
             !(eq_lowercase(n, &lower) && s == scope)
         });
+        if limits.len() == before {
+            return Ok(text.to_owned());
+        }
         if limits.is_empty() {
             doc.remove("limit");
         }
+    } else {
+        return Ok(text.to_owned());
     }
     Ok(doc.to_string())
 }
@@ -589,6 +599,16 @@ mod tests {
 
     #[test]
     fn edits_keep_comments_and_replace_entries() {
+        let windows = "# config\r\n[[limit]]\r\nname='app.exe'\r\ncpu_cores=1.0\r\n";
+        assert_eq!(
+            remove_app_limit(windows, "other.exe", LimitScope::Group).unwrap(),
+            windows
+        );
+        assert!(
+            set_app_limit(windows, &limit("app.exe", LimitScope::Group))
+                .unwrap()
+                .contains("# config")
+        );
         let text = "# my config\ndry_run = false # enforce\n";
         let node = AppLimit {
             name: "node.exe".into(),

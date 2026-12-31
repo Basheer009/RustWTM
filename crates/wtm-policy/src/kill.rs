@@ -366,10 +366,14 @@ pub fn remove_kill_entry(text: &str, index: usize) -> Result<String, String> {
     if let Some(list) = doc.get_mut("kill").and_then(|i| i.as_array_of_tables_mut()) {
         if index < list.len() {
             list.remove(index);
+        } else {
+            return Ok(text.to_owned());
         }
         if list.is_empty() {
             doc.remove("kill");
         }
+    } else {
+        return Ok(text.to_owned());
     }
     Ok(doc.to_string())
 }
@@ -377,6 +381,12 @@ pub fn remove_kill_entry(text: &str, index: usize) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_kill_entry_leaves_windows_line_endings_alone() {
+        let text = "# config\r\n[[kill]]\r\nname='app.exe'\r\n";
+        assert_eq!(remove_kill_entry(text, 5).unwrap(), text);
+    }
 
     #[test]
     fn wait_must_fit_the_toml_integer_range() {

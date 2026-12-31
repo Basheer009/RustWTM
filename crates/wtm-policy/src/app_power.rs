@@ -278,7 +278,12 @@ pub fn set_while_running(
     }
     let found = tables.iter().position(|t| name_of(t) == old);
     match found {
-        Some(i) => *tables.get_mut(i).expect("found above") = entry.table(),
+        Some(i) => {
+            let old = tables.get_mut(i).expect("found above");
+            let mut table = entry.table();
+            *table.decor_mut() = old.decor().clone();
+            *old = table;
+        }
         None if replacing.is_some() => return Err(format!("{KEY} entry '{old}' not found")),
         None => tables.push(entry.table()),
     }
@@ -295,10 +300,16 @@ pub fn remove_while_running(text: &str, name: &str) -> Result<String, String> {
         return Err(format!("`{KEY}` must be an array of tables ([[{KEY}]])"));
     }
     if let Some(tables) = doc.get_mut(KEY).and_then(|i| i.as_array_of_tables_mut()) {
+        let before = tables.len();
         tables.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
+        if tables.len() == before {
+            return Ok(text.to_owned());
+        }
         if tables.is_empty() {
             doc.remove(KEY);
         }
+    } else {
+        return Ok(text.to_owned());
     }
     Ok(doc.to_string())
 }
@@ -490,6 +501,13 @@ hold_secs = 0
 
     #[test]
     fn entries_are_saved_and_removed_keeping_the_rest() {
+        let windows = format!("# config\r\n{}", TWO.replace('\n', "\r\n"));
+        assert_eq!(remove_while_running(&windows, "absent").unwrap(), windows);
+        assert!(
+            set_while_running(&windows, &config(TWO)[0], None)
+                .unwrap()
+                .contains("# config")
+        );
         let base = "# mine\ndry_run = true\n";
         let mut e = config(TWO).remove(0);
         let text = set_while_running(base, &e, None).unwrap();

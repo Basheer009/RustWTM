@@ -81,7 +81,14 @@ fn set_replacing(text: &str, replacing: Option<&str>, rule: &Rule) -> Result<Str
         return Err("Several rules share this name; use a unique name".into());
     }
     if let Some(index) = matches.first() {
-        *list.get_mut(*index).expect("existing rule") = node;
+        let old = list.get_mut(*index).expect("existing rule");
+        *node.decor_mut() = old.decor().clone();
+        for key in ["name", "actions"] {
+            if let Some(value) = old.get(key).and_then(Item::as_value) {
+                *node[key].as_value_mut().expect("rule value").decor_mut() = value.decor().clone();
+            }
+        }
+        *old = node;
     } else {
         list.push(node);
     }
@@ -96,9 +103,21 @@ pub fn remove(text: &str, name: &str) -> Result<String, String> {
     if doc.get("rule").is_some_and(|i| !i.is_array_of_tables()) {
         return Err("rule must be an array of tables".into());
     }
-    if let Some(list) = doc.get_mut("rule").and_then(Item::as_array_of_tables_mut) {
-        list.retain(|t| t.get("name").and_then(Item::as_str) != Some(name));
+    let missing = "The original rule is missing; reload before removing it";
+    let list = doc
+        .get_mut("rule")
+        .and_then(Item::as_array_of_tables_mut)
+        .ok_or(missing)?;
+    let mut matches = list
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.get("name").and_then(Item::as_str) == Some(name));
+    let (index, _) = matches.next().ok_or(missing)?;
+    if matches.next().is_some() {
+        return Err("Several rules share this name; use a unique name".into());
     }
+    drop(matches);
+    list.remove(index);
     let out = doc.to_string();
     Config::from_toml(&out).map_err(|e| e.to_string())?;
     Ok(out)

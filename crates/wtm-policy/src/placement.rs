@@ -441,7 +441,12 @@ pub fn set_entry(text: &str, entry: &Entry, replacing: Option<&str>) -> Result<S
     }
     let found = tables.iter().position(|t| name_of(t) == old);
     match found {
-        Some(i) => *tables.get_mut(i).expect("found above") = entry.table(),
+        Some(i) => {
+            let old = tables.get_mut(i).expect("found above");
+            let mut table = entry.table();
+            *table.decor_mut() = old.decor().clone();
+            *old = table;
+        }
         None => tables.push(entry.table()),
     }
     let text = doc.to_string();
@@ -1115,6 +1120,9 @@ mod tests {
 
     #[test]
     fn missing_placement_removal_is_byte_preserving() {
+        let text = "# config\n[[pin]]\nname='pin'\nmatch={name='app.exe'}\ncores=2\n";
+        let pin = Entry::Pin(config(text).pins.remove(0));
+        assert!(set_entry(text, &pin, None).unwrap().contains("# config"));
         let unchanged = |text: &str| remove_entry(text, EntryKind::Pin, "missing").unwrap() == text;
         assert!(unchanged("# mine\n"));
         assert!(unchanged("# mine\r\ndry_run = true\r\n"));
