@@ -2441,5 +2441,8 @@
   "CPU power and clocks and motherboard sensors need it too. After installing it, restart Windows or the RustWTM service.": "Công suất và xung nhịp CPU cùng các cảm biến bo mạch chủ cũng cần trình điều khiển này. Sau khi cài đặt, hãy khởi động lại Windows hoặc dịch vụ RustWTM.",
   "Get PawnIO": "Tải PawnIO",
   "Copy install command": "Sao chép lệnh cài đặt",
-  "Some saved settings could not be read and were reset.": "Một số cài đặt đã lưu không đọc được và đã được đặt lại."
+  "Some saved settings could not be read and were reset.": "Một số cài đặt đã lưu không đọc được và đã được đặt lại.",
+  "Store app": "Ứng dụng Store",
+  "Windows Startup settings": "Cài đặt khởi động của Windows",
+  "Store apps are turned on and off in Windows' own settings.": "Ứng dụng Store được bật và tắt trong phần cài đặt của chính Windows."
 }

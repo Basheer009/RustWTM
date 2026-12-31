@@ -175,7 +175,7 @@ fn without_cdata(text: &str) -> String {
 }
 
 /// Decode XML references once, including numeric references in paths.
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let mut parts = s.split('&');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {

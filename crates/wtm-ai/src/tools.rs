@@ -187,7 +187,8 @@ impl Toolbox {
             ),
             tool(
                 "startup_items",
-                "Programs that start when Windows starts (Run keys and Startup folders), enabled or not.",
+                "Programs that start when Windows starts (Run keys, Startup folders and Store apps), enabled \
+or not. Store apps are turned on and off in Windows' Startup settings, not in RustWTM.",
                 none(),
             ),
             tool(

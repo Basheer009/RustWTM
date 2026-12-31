@@ -214,9 +214,7 @@ fn trust_of(embedded: &Verdict, catalog: Option<&Verdict>) -> FileTrust {
 /// registered from any folder.
 pub fn in_signed_package(full_name: &str, path: &str) -> bool {
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Storage::Packaging::Appx::{
-        GetPackagePathByFullName, GetStagedPackageOrigin, PackageOrigin,
-    };
+    use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin};
     // Before the path is resolved: a network drive can stall for long.
     if !crate::volumes::stays_on_fixed_drives(path) {
         return false;
@@ -228,23 +226,14 @@ pub fn in_signed_package(full_name: &str, path: &str) -> bool {
     if known != ERROR_SUCCESS || !signed_origin(origin) {
         return false;
     }
-    let mut folder = [0u16; 1024];
-    let mut len = folder.len() as u32;
-    // SAFETY: `name` ends in NUL; `folder` is writable for `len` characters.
-    let found = unsafe {
-        GetPackagePathByFullName(
-            PCWSTR(name.as_ptr()),
-            &mut len,
-            Some(windows::core::PWSTR(folder.as_mut_ptr())),
-        )
+    let Some(folder) = crate::packages::folder(full_name) else {
+        return false;
     };
     // Resolved, since an app moved to another drive is reached by a link.
-    let resolved = |p: &str| std::fs::canonicalize(p).ok();
-    found == ERROR_SUCCESS
-        && match (resolved(&from_wide(&folder)), resolved(path)) {
-            (Some(folder), Some(file)) => file.starts_with(folder),
-            _ => false,
-        }
+    match (std::fs::canonicalize(folder), std::fs::canonicalize(path)) {
+        (Ok(folder), Ok(file)) => file.starts_with(folder),
+        _ => false,
+    }
 }
 
 fn signed_origin(origin: windows::Win32::Storage::Packaging::Appx::PackageOrigin) -> bool {

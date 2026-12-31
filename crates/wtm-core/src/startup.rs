@@ -1,5 +1,6 @@
 //! Startup programs (Run keys and Startup folders), enabled/disabled the
 //! same way Windows Task Manager does: via `Explorer\StartupApproved`.
+//! Store apps are listed with them, but only Windows switches those.
 
 use std::io;
 use std::path::PathBuf;
@@ -12,6 +13,9 @@ use winreg::{RegKey, RegValue};
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+/// Windows' own page for startup apps.
+pub const WINDOWS_SETTINGS: &str = "ms-settings:startupapps";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartupScope {
@@ -26,26 +30,40 @@ pub enum StartupSource {
     /// 32-bit Run key (all users only).
     Run32,
     Folder,
+    /// A startup task of a Store app (current user only).
+    StoreApp,
 }
 
 impl StartupSource {
-    fn approved_subkey(self) -> &'static str {
+    fn approved_subkey(self) -> Option<&'static str> {
         match self {
-            Self::Run => "Run",
-            Self::Run32 => "Run32",
-            Self::Folder => "StartupFolder",
+            Self::Run => Some("Run"),
+            Self::Run32 => Some("Run32"),
+            Self::Folder => Some("StartupFolder"),
+            Self::StoreApp => None,
         }
+    }
+
+    /// Whether [`set_startup_enabled`] can switch its entries. How Windows
+    /// keeps the choice for a Store app is not documented, so that is left to
+    /// its own Settings page, [`WINDOWS_SETTINGS`].
+    pub fn can_switch(self) -> bool {
+        self.approved_subkey().is_some()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartupEntry {
     pub name: String,
-    /// Command line (Run keys) or file path (Startup folder).
+    /// Command line (Run keys) or file path (Startup folder, Store apps).
     pub command: String,
     pub scope: StartupScope,
     pub source: StartupSource,
     pub enabled: bool,
+    /// Who made a Store app, as its package says. Other programs name their
+    /// publisher in the file itself.
+    #[serde(default)]
+    pub publisher: Option<String>,
 }
 
 /// StartupApproved values: an even first byte (or no value) means enabled.
@@ -76,13 +94,11 @@ fn root(scope: StartupScope) -> RegKey {
 }
 
 fn approved(root: &RegKey, approved_base: &str, source: StartupSource, name: &str) -> bool {
-    let bytes = root
-        .open_subkey_with_flags(
-            format!(r"{approved_base}\{}", source.approved_subkey()),
-            KEY_READ,
-        )
-        .and_then(|k| k.get_raw_value(name))
-        .ok();
+    let bytes = source.approved_subkey().and_then(|subkey| {
+        root.open_subkey_with_flags(format!(r"{approved_base}\{subkey}"), KEY_READ)
+            .and_then(|k| k.get_raw_value(name))
+            .ok()
+    });
     is_enabled(bytes.as_ref().map(|v| &v.bytes[..]))
 }
 
@@ -105,6 +121,7 @@ fn registry_entries(
             name,
             scope,
             source,
+            publisher: None,
         })
         .collect()
 }
@@ -144,6 +161,7 @@ fn folder_entries_in(dir: Option<PathBuf>, scope: StartupScope) -> Vec<StartupEn
                 name,
                 scope,
                 source: StartupSource::Folder,
+                publisher: None,
             })
         })
         .collect()
@@ -171,6 +189,7 @@ pub fn list_startup() -> Vec<StartupEntry> {
         }
         out.extend(folder_entries(scope));
     }
+    out.extend(crate::store_startup::entries());
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
@@ -223,10 +242,13 @@ fn set_approved(
     entry: &StartupEntry,
     enabled: bool,
 ) -> io::Result<()> {
-    let (key, _) = root.create_subkey(format!(
-        r"{approved_base}\{}",
-        entry.source.approved_subkey()
-    ))?;
+    let subkey = entry.source.approved_subkey().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Store apps are turned on and off in Windows' Startup settings",
+        )
+    })?;
+    let (key, _) = root.create_subkey(format!(r"{approved_base}\{subkey}"))?;
     key.set_raw_value(
         &entry.name,
         &RegValue {
@@ -236,7 +258,8 @@ fn set_approved(
     )
 }
 
-/// Enables or disables a startup entry without deleting it.
+/// Enables or disables a startup entry without deleting it. Refused for a
+/// source that [cannot be switched](StartupSource::can_switch).
 pub fn set_startup_enabled(entry: &StartupEntry, enabled: bool) -> io::Result<()> {
     set_approved(&root(entry.scope), APPROVED, entry, enabled)
 }
@@ -315,9 +338,32 @@ mod tests {
 
     #[test]
     fn approved_subkeys_per_source() {
-        assert_eq!(StartupSource::Run.approved_subkey(), "Run");
-        assert_eq!(StartupSource::Run32.approved_subkey(), "Run32");
-        assert_eq!(StartupSource::Folder.approved_subkey(), "StartupFolder");
+        use StartupSource as S;
+        assert_eq!(S::Run.approved_subkey(), Some("Run"));
+        assert_eq!(S::Run32.approved_subkey(), Some("Run32"));
+        assert_eq!(S::Folder.approved_subkey(), Some("StartupFolder"));
+        assert!([S::Run, S::Run32, S::Folder].iter().all(|s| s.can_switch()));
+    }
+
+    #[test]
+    fn store_apps_are_never_switched() {
+        assert!(!StartupSource::StoreApp.can_switch());
+        let base = format!(r"Software\RustWTM-test-approved-{}", std::process::id());
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let entry = StartupEntry {
+            name: "Example".into(),
+            command: String::new(),
+            scope: StartupScope::CurrentUser,
+            source: StartupSource::StoreApp,
+            enabled: true,
+            publisher: None,
+        };
+        for enabled in [false, true] {
+            let error = set_approved(&hkcu, &base, &entry, enabled).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+        // Refused before anything is written.
+        assert!(hkcu.open_subkey(&base).is_err());
     }
 
     #[test]
@@ -366,6 +412,7 @@ mod tests {
             scope: StartupScope::CurrentUser,
             source: StartupSource::Run,
             enabled: true,
+            publisher: None,
         };
         // Key name components are limited to 255 characters, so nothing is
         // created.
@@ -382,6 +429,7 @@ mod tests {
             scope: StartupScope::CurrentUser,
             source: StartupSource::Run,
             enabled: true,
+            publisher: None,
         };
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let subkey = format!(r"{APPROVED}\Run");

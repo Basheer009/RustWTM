@@ -14656,5 +14656,23 @@
     "de": "Einige gespeicherte Einstellungen waren nicht lesbar und wurden zurückgesetzt.",
     "fr": "Certains réglages enregistrés étaient illisibles et ont été réinitialisés.",
     "es": "Algunos ajustes guardados no se pudieron leer y se restablecieron."
+  },
+  "Store app": {
+    "tr": "Mağaza uygulaması",
+    "de": "Store-App",
+    "fr": "Application du Store",
+    "es": "Aplicación de Store"
+  },
+  "Windows Startup settings": {
+    "tr": "Windows başlangıç ayarları",
+    "de": "Windows-Autostart-Einstellungen",
+    "fr": "Paramètres de démarrage de Windows",
+    "es": "Configuración de inicio de Windows"
+  },
+  "Store apps are turned on and off in Windows' own settings.": {
+    "tr": "Mağaza uygulamaları Windows'un kendi ayarlarından açılıp kapatılır.",
+    "de": "Store-Apps werden in den Einstellungen von Windows ein- und ausgeschaltet.",
+    "fr": "Les applications du Store s’activent et se désactivent dans les paramètres de Windows.",
+    "es": "Las aplicaciones de Store se activan y desactivan en la configuración de Windows."
   }
 }

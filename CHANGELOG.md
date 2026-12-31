@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 
 - **Arrow keys under Startup**: Up and Down, Page Up and Page Down, Home and
   End move the selection, as in the process list.
+- **Store apps under Startup**: apps from the Microsoft Store that start when
+  you sign in are listed with the others, with the source "Store app". Windows
+  turns them on and off itself, so a button there opens its own Startup
+  settings.
 
 ### Fixed
 

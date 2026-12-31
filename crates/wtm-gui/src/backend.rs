@@ -2506,7 +2506,7 @@ impl Worker {
                 // or an empty removable drive could hold it.
                 let found: Vec<(String, Option<String>)> = list
                     .iter()
-                    .filter(|e| !known.contains_key(&e.command))
+                    .filter(|e| e.publisher.is_none() && !known.contains_key(&e.command))
                     .take(128)
                     .map(|e| {
                         let publisher =
@@ -6021,6 +6021,7 @@ mod tests {
                 scope: wtm_core::startup::StartupScope::CurrentUser,
                 source: wtm_core::startup::StartupSource::Run,
                 enabled: true,
+                publisher: None,
             },
             enabled: false,
         });
