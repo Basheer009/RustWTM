@@ -3449,21 +3449,40 @@ fn trim<T>(q: &mut VecDeque<T>, max: usize) {
     }
 }
 
-fn notification(e: &Event) -> notify_rust::Notification {
+/// A desktop notification.
+#[derive(Debug, PartialEq, Eq)]
+struct Notification {
+    title: String,
+    body: String,
+}
+
+impl Notification {
+    /// Without listeners for a click or its closing: Windows keeps a
+    /// notification that has some for as long as we run, with three handles.
+    fn show(&self) {
+        use tauri_winrt_notification::{Duration, Toast};
+        let _ = Toast::new(APP_ID)
+            .title(&self.title)
+            .text1(&self.body)
+            .sound(None)
+            .duration(Duration::Short)
+            .show();
+    }
+}
+
+fn notification(e: &Event) -> Notification {
     let title = match (&e.name, e.pid) {
         (Some(name), Some(pid)) => format!("RustWTM: {name} ({pid})"),
         _ => "RustWTM".to_owned(),
     };
-    notify_rust::Notification::new()
-        .app_id(APP_ID)
-        .appname("RustWTM")
-        .summary(&title)
-        .body(&crate::i18n::message(&e.message))
-        .finalize()
+    Notification {
+        title,
+        body: crate::i18n::message(&e.message).into_owned(),
+    }
 }
 
 fn notify(e: &Event) {
-    let _ = notification(e).show();
+    notification(e).show();
 }
 
 /// Tells what became of the update the last RustWTM started: in the status
@@ -3551,17 +3570,15 @@ fn container_event(notice: &crate::container_alerts::Notice) -> Event {
 }
 
 /// The toast shown when Windows starts us instead of a blocked program.
-pub fn blocked_notification(name: &str) -> notify_rust::Notification {
-    notify_rust::Notification::new()
-        .app_id(APP_ID)
-        .appname("RustWTM")
-        .summary(crate::i18n::tr("Program blocked"))
-        .body(&{ crate::i18n::format("RustWTM prevented {0} from starting.", &[name.to_string()]) })
-        .finalize()
+fn blocked_notification(name: &str) -> Notification {
+    Notification {
+        title: crate::i18n::tr("Program blocked").to_owned(),
+        body: crate::i18n::format("RustWTM prevented {0} from starting.", &[name.to_string()]),
+    }
 }
 
 pub fn notify_blocked(name: &str) {
-    let _ = blocked_notification(name).show();
+    blocked_notification(name).show();
 }
 
 /// Opens Explorer with `path` (a file or a folder) selected.
@@ -6138,11 +6155,11 @@ mod tests {
         };
         let n = notification(&e);
         assert_eq!(
-            (n.summary.as_str(), n.body.as_str()),
+            (n.title.as_str(), n.body.as_str()),
             ("RustWTM: x.exe (5)", "body")
         );
         e.pid = None;
-        assert_eq!(notification(&e).summary, "RustWTM");
+        assert_eq!(notification(&e).title, "RustWTM");
     }
 
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -6190,10 +6207,36 @@ mod tests {
         );
     }
 
+    /// Run by hand: shows six notifications.
+    #[test]
+    #[ignore = "shows notifications"]
+    fn notifications_leave_no_handles_behind() {
+        let mut sampler = wtm_core::Sampler::new();
+        let mut count = || {
+            let sample = sampler.sample().unwrap();
+            let me = std::process::id();
+            let own = sample.processes.iter().find(|p| p.pid == me);
+            i64::from(own.unwrap().handle_count)
+        };
+        count();
+        let show = |n: usize| {
+            for i in 0..n {
+                blocked_notification(&format!("test-{i}.exe")).show();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        };
+        show(2);
+        let before = count();
+        show(4);
+        std::thread::sleep(Duration::from_secs(1));
+        let left = count() - before;
+        assert!(left < 4, "{left} handles left by four notifications");
+    }
+
     #[test]
     fn blocked_notification_names_the_program() {
         let n = blocked_notification("xmrig.exe");
-        assert_eq!(n.summary, "Program blocked");
+        assert_eq!(n.title, "Program blocked");
         assert_eq!(n.body, "RustWTM prevented xmrig.exe from starting.");
     }
 
@@ -6208,7 +6251,7 @@ mod tests {
         ] {
             let _language = scope(language);
             let n = blocked_notification("çğİıöşü-{0}.exe");
-            assert_eq!(n.summary, title);
+            assert_eq!(n.title, title);
             assert!(n.body.contains("çğİıöşü-{0}.exe"));
             let event = Event {
                 id: 1,
@@ -6220,7 +6263,7 @@ mod tests {
                 notify: true,
             };
             let n = notification(&event);
-            assert!(n.summary.contains("çğİıöşü.exe (5)"));
+            assert!(n.title.contains("çğİıöşü.exe (5)"));
             assert_ne!(n.body, event.message);
             assert!(n.body.contains("çğİıöşü.exe"));
         }

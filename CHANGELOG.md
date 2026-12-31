@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 - **Load of NVIDIA cards without a display**: Windows counts a card such as an
   A2 as idle even while it works. Its load now comes from NVIDIA's driver.
+- The window no longer keeps three Windows handles for every notification it
+  has shown.
 - **Scheduled tasks on a Windows that is not in English**: a disabled task was
   shown as enabled, and a tweak that turns tasks off was never shown as
   applied. Tasks whose name the console cannot write, such as an Arabic one,

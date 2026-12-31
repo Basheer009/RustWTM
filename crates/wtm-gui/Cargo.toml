@@ -41,7 +41,7 @@ eframe = { workspace = true, features = [
 ] }
 egui_extras.workspace = true
 egui_plot.workspace = true
-notify-rust.workspace = true
+tauri-winrt-notification.workspace = true
 raw-window-handle = "0.6.2"
 ron.workspace = true
 serde.workspace = true
