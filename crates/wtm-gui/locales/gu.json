@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "{0} મર્યાદા લાગુ કરી શકાતી નથી: {1}",
   "cannot set the {0} limit: {1}": "{0} મર્યાદા સેટ કરી શકાતી નથી: {1}",
   "lifted the {0} limit ({1})": "{0} મર્યાદા હટાવી ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "છેલ્લા એક કલાકમાં {0} મર્યાદા વધુ {1} વાર લાગુ થઈ",
   "cannot lift the {0} limit: {1}": "{0} મર્યાદા હટાવી શકાતી નથી: {1}",
   "{0} processes limited right now": "હાલમાં {0} પ્રોસેસ મર્યાદિત",
   "Rule": "નિયમ",

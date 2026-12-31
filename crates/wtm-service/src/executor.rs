@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
+use std::time::{Duration, Instant};
 
 use wtm_core::control::{
     self, EcoQos, IoPriority, Limiter, Limits, MemoryPriority, PriorityClass, ProcessRef,
@@ -137,11 +138,21 @@ impl Retry {
     }
 }
 
+/// The least time between two notifications of the governor's steps: under
+/// load it steps in on many processes a minute. The events list has them all.
+const GOVERNOR_NOTICE_GAP: Duration = Duration::from_secs(10 * 60);
+
+fn governor_notice_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= GOVERNOR_NOTICE_GAP)
+}
+
 #[derive(Debug)]
 pub struct Executor {
     dry_run: bool,
     limiter: Limiter,
     touched: HashMap<Key, Touched>,
+    /// When the governor's last notification was sent.
+    governor_noticed: Option<Instant>,
     events: EventLog,
 }
 
@@ -155,6 +166,7 @@ impl Executor {
             dry_run,
             limiter: Limiter::new(),
             touched: HashMap::new(),
+            governor_noticed: None,
             events,
         }
     }
@@ -296,9 +308,10 @@ impl Executor {
             self.events.warn(Some(t), e.clone());
             return Err(e);
         }
-        // Notify on terminations, memory relief, and when the governor first
-        // steps in on a process.
-        let mut notable = matches!(action, Action::Kill | Action::TrimMemory);
+        // Notify on terminations, memory relief, and now and then when the
+        // governor first steps in on a process.
+        let mut first_step = false;
+        let notable = matches!(action, Action::Kill | Action::TrimMemory);
         let result = if action == Action::TrimMemory {
             // One-shot: nothing to track or roll back.
             control::trim_memory(t).map_err(|e| e.to_string())
@@ -323,7 +336,7 @@ impl Executor {
                 applied: Effective::default(),
                 retry: Retry::default(),
             });
-            notable |= source == Source::Governor && !entry.actions.contains_key(&source);
+            first_step = source == Source::Governor && !entry.actions.contains_key(&source);
             // A newer action of the same kind from the same source replaces the old one.
             let list = entry.actions.entry(source).or_default();
             let previous = list
@@ -361,8 +374,14 @@ impl Executor {
             r
         };
 
+        let now = Instant::now();
+        let first_step =
+            first_step && result.is_ok() && governor_notice_due(self.governor_noticed, now);
+        if first_step {
+            self.governor_noticed = Some(now);
+        }
         match &result {
-            Ok(()) if notable => self
+            Ok(()) if notable || first_step => self
                 .events
                 .notable(Some(t), format!("{source:?}: {action} ({reason})")),
             Ok(()) => self
@@ -1337,6 +1356,34 @@ mod process_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_governor_notifies_once_in_a_while() {
+        let (_a, first) = spawn();
+        let (_b, second) = spawn();
+        let events = EventLog::default();
+        let mut e = Executor::new(false, events.clone());
+        let lower = Action::Priority(PriorityLevel::BelowNormal);
+        apply(&mut e, Source::Governor, &first, lower).unwrap();
+        apply(&mut e, Source::Governor, &second, lower).unwrap();
+        let notices = || {
+            events
+                .after(0)
+                .iter()
+                .map(|ev| ev.notify)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notices(), [true, false], "both listed, one shown");
+
+        let last = e.governor_noticed.expect("the first was shown");
+        let second = Duration::from_secs(1);
+        assert!(!governor_notice_due(
+            Some(last),
+            last + GOVERNOR_NOTICE_GAP - second
+        ));
+        assert!(governor_notice_due(Some(last), last + GOVERNOR_NOTICE_GAP));
+        e.restore_all("test");
     }
 
     #[test]

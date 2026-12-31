@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "не вдалося застосувати обмеження {0}: {1}",
   "cannot set the {0} limit: {1}": "не вдалося задати обмеження {0}: {1}",
   "lifted the {0} limit ({1})": "обмеження {0} знято ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "обмеження {0} застосовано за останню годину ще {1} разів",
   "cannot lift the {0} limit: {1}": "не вдалося зняти обмеження {0}: {1}",
   "{0} processes limited right now": "Обмежено процесів зараз: {0}",
   "Rule": "Правило",

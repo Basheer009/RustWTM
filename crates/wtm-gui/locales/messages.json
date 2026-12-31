@@ -5453,6 +5453,12 @@
     "fr": "Limite de {0} levée ({1})",
     "es": "Límite de {0} retirado ({1})"
   },
+  "the {0} limit was applied {1} more times in the last hour": {
+    "tr": "{0} sınırı son bir saatte {1} kez daha uygulandı",
+    "de": "Grenze für {0} in der letzten Stunde {1} weitere Male angewendet",
+    "fr": "Limite de {0} appliquée {1} fois de plus au cours de la dernière heure",
+    "es": "Límite de {0} aplicado {1} veces más en la última hora"
+  },
   "cannot lift the {0} limit: {1}": {
     "tr": "{0} sınırı kaldırılamadı: {1}",
     "de": "Grenze für {0} nicht aufgehoben: {1}",

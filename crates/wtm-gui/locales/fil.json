@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "hindi mailapat ang limitasyon ng {0}: {1}",
   "cannot set the {0} limit: {1}": "hindi maitakda ang limitasyon ng {0}: {1}",
   "lifted the {0} limit ({1})": "inalis ang limitasyon ng {0} ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "inilapat ang limitasyon ng {0} nang {1} beses pa sa nakaraang oras",
   "cannot lift the {0} limit: {1}": "hindi maalis ang limitasyon ng {0}: {1}",
   "{0} processes limited right now": "{0} proseso ang nililimitahan ngayon",
   "Rule": "Rule",

@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "kan de limiet voor {0} niet toepassen: {1}",
   "cannot set the {0} limit: {1}": "kan de limiet voor {0} niet instellen: {1}",
   "lifted the {0} limit ({1})": "limiet voor {0} opgeheven ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "limiet voor {0} het afgelopen uur nog {1} keer toegepast",
   "cannot lift the {0} limit: {1}": "kan de limiet voor {0} niet opheffen: {1}",
   "{0} processes limited right now": "{0} processen op dit moment beperkt",
   "Rule": "Regel",

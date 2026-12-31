@@ -3,6 +3,7 @@
 //! automatically (Windows puts children into their parent's job).
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use wtm_core::control::ProcessRef;
 use wtm_core::{ProcessInfo, format_bytes};
@@ -56,12 +57,72 @@ pub fn describe(limit: &AppLimit) -> String {
     format!("{} ({scope})", parts.join(", "))
 }
 
+/// How long new budgets of an app are only counted after one was reported.
+const COUNT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// What was reported of an app's budgets. A limit on each instance of a
+/// program that starts many times a minute, such as node.exe, would fill the
+/// event log with its own coming and going.
+struct Reported {
+    since: Instant,
+    /// Budgets made since then without an event of their own.
+    more: u32,
+    /// Whether budgets were counted: their end is then not told either.
+    counting: bool,
+}
+
+#[derive(Default)]
+struct Reports(HashMap<String, Reported>);
+
+impl Reports {
+    /// Notes a new budget of `app`; whether it gets an event of its own.
+    fn made(&mut self, app: &str, now: Instant) -> bool {
+        if let Some(r) = self.0.get_mut(app) {
+            r.more = r.more.saturating_add(1);
+            r.counting = true;
+            return false;
+        }
+        let first = Reported {
+            since: now,
+            more: 0,
+            counting: false,
+        };
+        self.0.insert(app.to_owned(), first);
+        true
+    }
+
+    /// Whether the end of a budget of `app` gets an event of its own.
+    fn tells_end(&self, app: &str) -> bool {
+        self.0.get(app).is_none_or(|r| !r.counting)
+    }
+
+    /// The apps whose hour is over, with the budgets counted in it. An app
+    /// without any starts over with an event for its next budget.
+    fn due(&mut self, now: Instant) -> Vec<(String, u32)> {
+        let mut due = Vec::new();
+        self.0.retain(|app, r| {
+            if now.saturating_duration_since(r.since) < COUNT_FOR {
+                return true;
+            }
+            if r.more == 0 {
+                return false;
+            }
+            due.push((app.clone(), r.more));
+            r.since = now;
+            r.more = 0;
+            true
+        });
+        due
+    }
+}
+
 pub struct AppLimiter {
     planner: LimitPlanner,
     budgets: HashMap<GroupId, Budget>,
     dry_run: bool,
-    /// Groups already reported in dry-run.
-    previewed: HashSet<GroupId>,
+    /// Apps already reported in dry-run.
+    previewed: HashSet<String>,
+    reports: Reports,
     /// Members that run in a job of their own (sandboxes, build tools) and
     /// cannot join the budget.
     outside: HashSet<(u32, i64)>,
@@ -86,6 +147,7 @@ impl AppLimiter {
             budgets: HashMap::new(),
             dry_run,
             previewed: HashSet::new(),
+            reports: Reports::default(),
             outside: HashSet::new(),
             reported_outside: HashSet::new(),
             memory_full: HashSet::new(),
@@ -111,6 +173,8 @@ impl AppLimiter {
             }
         }
         self.dry_run = dry_run;
+        // A changed limit is reported again with its new numbers.
+        self.reports.0.clear();
         for group in self.planner.set_limits(limits) {
             if let Some(b) = self.budgets.remove(&group) {
                 self.lift(&group, b, "limit removed");
@@ -141,6 +205,13 @@ impl AppLimiter {
                 }
                 Err(_) => true,
             });
+        let now = Instant::now();
+        for (app, more) in self.reports.due(now) {
+            self.events.info(
+                None,
+                format!("the {app} limit was applied {more} more times in the last hour"),
+            );
+        }
         if self.planner.limits().is_empty() && self.budgets.is_empty() {
             return Vec::new();
         }
@@ -155,11 +226,12 @@ impl AppLimiter {
                 match (self.create_job)() {
                     Ok(job) => {
                         self.create_failed.remove(&group.app);
-                        let target = ProcessRef::from(&p);
-                        self.events.info(
-                            Some(&target),
-                            format!("limiting {}: {}", limit.name, describe(&limit)),
-                        );
+                        if self.reports.made(&group.app, now) {
+                            self.events.info(
+                                Some(&ProcessRef::from(&p)),
+                                format!("limiting {}: {}", limit.name, describe(&limit)),
+                            );
+                        }
                         self.budgets.insert(
                             group.clone(),
                             Budget {
@@ -237,7 +309,10 @@ impl AppLimiter {
             .cloned()
             .collect();
         for group in gone {
-            if let Some(budget) = self.budgets.remove(&group) {
+            if let Some(mut budget) = self.budgets.remove(&group) {
+                if !self.reports.tells_end(&group.app) && budget.apply(None, None).is_ok() {
+                    continue;
+                }
                 self.lift(&group, budget, "none of its processes is left");
             }
         }
@@ -291,7 +366,7 @@ impl AppLimiter {
         self.planner.plan(procs);
         let usage = self.planner.usage(procs);
         for u in &usage {
-            if self.previewed.insert(u.group.clone()) {
+            if self.previewed.insert(u.group.app.clone()) {
                 self.events.info(
                     None,
                     format!(
@@ -555,11 +630,11 @@ mod tests {
                 .values()
                 .any(|b| b.job.contains(&h).unwrap())
         );
-        assert!(
-            messages(&events)
-                .iter()
-                .any(|m| m.starts_with(&format!("limiting {name}")))
-        );
+        let told = messages(&events)
+            .iter()
+            .filter(|m| m.starts_with(&format!("limiting {name}")))
+            .count();
+        assert_eq!(told, 1, "two instances, one event");
 
         // Same app, new budget: changed in place.
         let mut cheaper = limit(&name, LimitScope::Each);
@@ -658,6 +733,28 @@ mod tests {
         assert!(limiter.budgets.is_empty());
         limiter.lift_all("test");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn budgets_after_the_first_are_counted_for_an_hour() {
+        let mut reports = Reports::default();
+        let start = Instant::now();
+        let after = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        assert!(reports.made("node.exe", start));
+        assert!(reports.tells_end("node.exe"), "the only one: told");
+        assert!(!reports.made("node.exe", after(1)));
+        assert!(!reports.made("node.exe", after(2)));
+        assert!(!reports.tells_end("node.exe"));
+        assert!(reports.made("zen.exe", after(2)), "each app on its own");
+        assert!(reports.due(after(59)).is_empty());
+        assert_eq!(reports.due(after(60)), [("node.exe".to_owned(), 2)]);
+        // The next hour is counted from there, ends stay untold.
+        assert!(!reports.made("node.exe", after(61)));
+        assert!(!reports.tells_end("node.exe"));
+        assert_eq!(reports.due(after(120)), [("node.exe".to_owned(), 1)]);
+        // An hour without new ones: the next is told again.
+        assert!(reports.due(after(180)).is_empty());
+        assert!(reports.made("node.exe", after(181)));
     }
 
     #[test]

@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "không thể áp dụng giới hạn {0}: {1}",
   "cannot set the {0} limit: {1}": "không thể đặt giới hạn {0}: {1}",
   "lifted the {0} limit ({1})": "đã gỡ giới hạn {0} ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "giới hạn {0} được áp dụng thêm {1} lần trong giờ qua",
   "cannot lift the {0} limit: {1}": "không thể gỡ giới hạn {0}: {1}",
   "{0} processes limited right now": "{0} tiến trình đang bị giới hạn",
   "Rule": "Quy tắc",

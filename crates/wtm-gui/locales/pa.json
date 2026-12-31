@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "{0} ਸੀਮਾ ਲਾਗੂ ਨਹੀਂ ਹੋ ਸਕਦੀ: {1}",
   "cannot set the {0} limit: {1}": "{0} ਸੀਮਾ ਸੈੱਟ ਨਹੀਂ ਹੋ ਸਕਦੀ: {1}",
   "lifted the {0} limit ({1})": "{0} ਸੀਮਾ ਹਟਾਈ ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "ਪਿਛਲੇ ਇੱਕ ਘੰਟੇ ਵਿੱਚ {0} ਸੀਮਾ {1} ਵਾਰ ਹੋਰ ਲਾਗੂ ਕੀਤੀ ਗਈ",
   "cannot lift the {0} limit: {1}": "{0} ਸੀਮਾ ਨਹੀਂ ਹਟ ਸਕਦੀ: {1}",
   "{0} processes limited right now": "ਇਸ ਵੇਲੇ {0} ਪ੍ਰੋਸੈਸ ਸੀਮਤ ਹਨ",
   "Rule": "ਨਿਯਮ",

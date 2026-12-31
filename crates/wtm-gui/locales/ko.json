@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "{0} 제한을 적용할 수 없음: {1}",
   "cannot set the {0} limit: {1}": "{0} 제한을 설정할 수 없음: {1}",
   "lifted the {0} limit ({1})": "{0} 제한 해제됨({1})",
+  "the {0} limit was applied {1} more times in the last hour": "지난 1시간 동안 {0} 제한이 {1}번 더 적용됨",
   "cannot lift the {0} limit: {1}": "{0} 제한을 해제할 수 없음: {1}",
   "{0} processes limited right now": "현재 제한된 프로세스 {0}개",
   "Rule": "규칙",

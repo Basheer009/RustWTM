@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "tidak dapat menerapkan batas {0}: {1}",
   "cannot set the {0} limit: {1}": "tidak dapat mengatur batas {0}: {1}",
   "lifted the {0} limit ({1})": "batas {0} dicabut ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "batas {0} diterapkan {1} kali lagi dalam satu jam terakhir",
   "cannot lift the {0} limit: {1}": "tidak dapat mencabut batas {0}: {1}",
   "{0} processes limited right now": "{0} proses sedang dibatasi",
   "Rule": "Aturan",

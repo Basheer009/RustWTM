@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "{0} పరిమితిని వర్తింపజేయలేము: {1}",
   "cannot set the {0} limit: {1}": "{0} పరిమితిని సెట్ చేయలేము: {1}",
   "lifted the {0} limit ({1})": "{0} పరిమితి ఎత్తివేయబడింది ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "గత గంటలో {0} పరిమితి మరో {1} సార్లు వర్తింపజేయబడింది",
   "cannot lift the {0} limit: {1}": "{0} పరిమితిని ఎత్తివేయలేము: {1}",
   "{0} processes limited right now": "ప్రస్తుతం {0} ప్రాసెస్‌లు పరిమితం చేయబడ్డాయి",
   "Rule": "నియమం",

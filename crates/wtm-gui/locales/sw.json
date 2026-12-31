@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "haiwezi kutumia kikomo cha {0}: {1}",
   "cannot set the {0} limit: {1}": "haiwezi kuweka kikomo cha {0}: {1}",
   "lifted the {0} limit ({1})": "kikomo cha {0} kimeondolewa ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "kikomo cha {0} kimetumika mara {1} zaidi katika saa iliyopita",
   "cannot lift the {0} limit: {1}": "haiwezi kuondoa kikomo cha {0}: {1}",
   "{0} processes limited right now": "Michakato {0} imewekewa kikomo sasa hivi",
   "Rule": "Kanuni",

@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "{0} の制限を適用できません: {1}",
   "cannot set the {0} limit: {1}": "{0} の制限を設定できません: {1}",
   "lifted the {0} limit ({1})": "{0} の制限を解除しました ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "過去 1 時間に {0} の制限をさらに {1} 回適用しました",
   "cannot lift the {0} limit: {1}": "{0} の制限を解除できません: {1}",
   "{0} processes limited right now": "現在 {0} 個のプロセスを制限中",
   "Rule": "ルール",

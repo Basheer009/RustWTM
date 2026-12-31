@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "无法应用 {0} 限制：{1}",
   "cannot set the {0} limit: {1}": "无法设置 {0} 限制：{1}",
   "lifted the {0} limit ({1})": "已解除 {0} 限制（{1}）",
+  "the {0} limit was applied {1} more times in the last hour": "过去一小时内 {0} 限制又应用了 {1} 次",
   "cannot lift the {0} limit: {1}": "无法解除 {0} 限制：{1}",
   "{0} processes limited right now": "当前有 {0} 个进程受到限制",
   "Rule": "规则",

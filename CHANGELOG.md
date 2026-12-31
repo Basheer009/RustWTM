@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format follows
   A2 as idle even while it works. Its load now comes from NVIDIA's driver.
 - The window no longer keeps three Windows handles for every notification it
   has shown.
+- **Fewer notifications under load**: the load governor shows at most one every
+  ten minutes instead of one for each process it slows down. Events still lists
+  every step.
+- **Limits on each instance** no longer fill Events when the program starts
+  many times a minute: the first one is listed, the others are counted once an
+  hour.
 - **Scheduled tasks on a Windows that is not in English**: a disabled task was
   shown as enabled, and a tweak that turns tasks off was never shown as
   applied. Tasks whose name the console cannot write, such as an Arabic one,

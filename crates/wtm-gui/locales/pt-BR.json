@@ -908,6 +908,7 @@
   "cannot apply the {0} limit: {1}": "não é possível aplicar o limite de {0}: {1}",
   "cannot set the {0} limit: {1}": "não é possível definir o limite de {0}: {1}",
   "lifted the {0} limit ({1})": "limite de {0} removido ({1})",
+  "the {0} limit was applied {1} more times in the last hour": "limite de {0} aplicado mais {1} vezes na última hora",
   "cannot lift the {0} limit: {1}": "não é possível remover o limite de {0}: {1}",
   "{0} processes limited right now": "{0} processos limitados agora",
   "Rule": "Regra",
