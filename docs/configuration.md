@@ -174,6 +174,12 @@ service stops. Only apps in the full-screen app's own session are calmed,
 never services (session 0) or other signed-in users' apps. The Overview and
 the status bar show *Game mode* meanwhile.
 
+An app counts once it has been full screen for 15 seconds without a break, so
+an overlay that covers the screen for a moment changes nothing. After a look
+at another window, the same app counts again at once. Windows' own shell (the
+task switcher, Task View, Start, the lock screen, screen clipping) never
+counts.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |

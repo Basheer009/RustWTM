@@ -253,7 +253,10 @@ fn per_tick_costs() {
 
     let mut game = GameMode::new(GameModeConfig::default());
     let keys: HashSet<(u32, i64)> = HashSet::from([(procs[0].pid, procs[0].create_time)]);
+    let mut tick = 0;
     time("game mode", || {
-        std::hint::black_box(game.tick(Some(("game.exe".into(), keys.clone())), &procs));
+        tick += 60;
+        let now = now + Duration::from_secs(tick);
+        std::hint::black_box(game.tick(now, Some(("game.exe".into(), keys.clone())), &procs));
     });
 }

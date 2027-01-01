@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Game mode started for things that are not games**: File Explorer's process
+  (which also draws the task switcher and Task View) and tools that cover the
+  screen for a few seconds started it, so background programs were slowed and
+  restored, and with `power_plan` on the power plan was switched twice, each
+  time. Windows' own shell no longer counts, and other apps count after 15
+  seconds of full screen without a break.
+
 ## [0.47.1] - 2026-12-31
 
 [Release scope and validation](docs/0.47.1-review.md)

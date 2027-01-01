@@ -634,7 +634,7 @@ pub fn run(paths: &Paths, tx: Sender<EngineMsg>, rx: &Receiver<EngineMsg>) -> an
         }
         // So does the sensor helper, unless it is driving a fan.
         shared.hardware.stop_if_idle(HARDWARE_IDLE);
-        let (calm, change) = game_mode.tick(game, &snap.processes);
+        let (calm, change) = game_mode.tick(now, game, &snap.processes);
         decisions.extend(calm);
         if let Some(change) = change {
             game_changed(&change, &shared.events);

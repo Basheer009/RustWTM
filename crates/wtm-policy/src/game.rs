@@ -3,6 +3,7 @@
 //! machine, and everything is handed back when it ends.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use wtm_core::control::ProcessRef;
@@ -12,6 +13,24 @@ use crate::{Action, Decision, Key, PriorityLevel, Source, glob_match};
 
 /// RustWTM's own programs, never calmed.
 const OWN_IMAGES: [&str; 3] = ["rustwtm.exe", "wtm.exe", "wtm-service.exe"];
+
+/// How long an app must stay full screen before it counts as a game. Overlays
+/// and tools that cover the screen for a moment would otherwise calm the
+/// background and switch the power plan back and forth.
+const SETTLE: Duration = Duration::from_secs(15);
+
+/// Windows' own shell: the task switcher, Task View, Start, the lock screen
+/// and screen clipping cover the whole monitor but are never a game.
+const SHELL_IMAGES: [&str; 8] = [
+    "explorer.exe",
+    "ShellExperienceHost.exe",
+    "ShellHost.exe",
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
+    "LockApp.exe",
+    "ScreenClippingHost.exe",
+    "SnippingTool.exe",
+];
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -72,6 +91,11 @@ pub struct GameMode {
     cfg: GameModeConfig,
     /// The game's name and its processes.
     game: Option<(String, HashSet<Key>)>,
+    /// The full-screen app that is not a game yet, and since when.
+    waiting: Option<(String, Instant)>,
+    /// The processes of the last game: back in front after a look at another
+    /// window, it counts again at once.
+    last: HashSet<Key>,
     /// Calmed process and its immutable Windows session ID.
     calmed: HashMap<Key, (ProcessRef, u32)>,
 }
@@ -101,14 +125,44 @@ impl GameMode {
         self.calmed.len()
     }
 
+    /// The full-screen app once it counts as a game: not the shell, and in
+    /// front for [`SETTLE`] without a break, unless it was the last game.
+    fn settled(
+        &mut self,
+        now: Instant,
+        app: Option<(String, HashSet<Key>)>,
+    ) -> Option<(String, HashSet<Key>)> {
+        let Some((name, keys)) =
+            app.filter(|(n, _)| !SHELL_IMAGES.iter().any(|s| s.eq_ignore_ascii_case(n)))
+        else {
+            self.waiting = None;
+            return None;
+        };
+        if self.last.is_disjoint(&keys) {
+            let since = match &self.waiting {
+                Some((n, since)) if *n == name => *since,
+                _ => now,
+            };
+            if now.saturating_duration_since(since) < SETTLE {
+                self.waiting = Some((name, since));
+                return None;
+            }
+        }
+        self.waiting = None;
+        self.last.clone_from(&keys);
+        Some((name, keys))
+    }
+
     /// `game`: the full-screen foreground app and its processes, if any.
     /// Returns what to apply or roll back, and whether a game started or ended.
     pub fn tick(
         &mut self,
+        now: Instant,
         game: Option<(String, HashSet<Key>)>,
         procs: &[ProcessInfo],
     ) -> (Vec<Decision>, Option<GameChange>) {
         let game = game.filter(|_| self.cfg.enabled);
+        let game = self.settled(now, game);
         let change = match (
             self.game.as_ref().map(|(n, _)| n.as_str()),
             game.as_ref().map(|(n, _)| n.as_str()),
@@ -220,8 +274,11 @@ mod tests {
             ..Default::default()
         });
         let procs = [proc(10, "game.exe", 50.), proc(20, "busy.exe", 20.)];
-        assert!(g.tick(game(&[10]), &procs).0.is_empty());
-        assert_eq!((g.calmed(), g.tick(None, &procs).0.len()), (0usize, 0usize));
+        assert!(settle(&mut g, game(&[10]), &procs).0.is_empty());
+        assert_eq!(
+            (g.calmed(), settle(&mut g, None, &procs).0.len()),
+            (0usize, 0usize)
+        );
     }
 
     fn proc(pid: u32, name: &str, cpu: f32) -> ProcessInfo {
@@ -253,6 +310,57 @@ mod tests {
         }
     }
 
+    /// Ticks until whatever is in front has settled; everything that happened.
+    fn settle(
+        g: &mut GameMode,
+        game: Option<(String, HashSet<Key>)>,
+        procs: &[ProcessInfo],
+    ) -> (Vec<Decision>, Option<GameChange>) {
+        let t = Instant::now();
+        let (mut out, first) = g.tick(t, game.clone(), procs);
+        let (more, second) = g.tick(t + SETTLE, game, procs);
+        out.extend(more);
+        (out, first.or(second))
+    }
+
+    #[test]
+    fn a_short_full_screen_moment_is_not_a_game() {
+        let procs = [proc(10, "game.exe", 60.0), proc(20, "busy.exe", 8.0)];
+        let mut g = GameMode::new(GameModeConfig::default());
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        for s in [0, 10, 14] {
+            let (d, change) = g.tick(at(s), game(&[10]), &procs);
+            assert!(d.is_empty() && change.is_none() && g.game().is_none());
+        }
+        // Gone before its time, without a trace; the wait starts over.
+        assert_eq!(g.tick(at(15), None, &procs), (vec![], None));
+        assert_eq!(g.tick(at(16), game(&[10]), &procs), (vec![], None));
+        assert_eq!(g.tick(at(30), game(&[10]), &procs), (vec![], None));
+        let (d, change) = g.tick(at(31), game(&[10]), &procs);
+        assert_eq!(change, Some(GameChange::Started("game.exe".into())));
+        assert_eq!(d.len(), 2);
+
+        // Another app in front has to wait itself and ends the game.
+        let other = Some(("other.exe".into(), HashSet::from([(20, 20)])));
+        let (_, change) = g.tick(at(32), other, &procs);
+        assert_eq!(change, Some(GameChange::Ended("game.exe".into())));
+        // The game itself is back at once.
+        let (_, change) = g.tick(at(33), game(&[10]), &procs);
+        assert_eq!(change, Some(GameChange::Started("game.exe".into())));
+        // A new copy of it is a new app.
+        g.tick(at(34), None, &procs);
+        assert_eq!(g.tick(at(35), game(&[11]), &procs), (vec![], None));
+    }
+
+    #[test]
+    fn the_shell_is_never_a_game() {
+        let procs = [proc(10, "Explorer.EXE", 5.0), proc(20, "busy.exe", 8.0)];
+        let mut g = GameMode::new(GameModeConfig::default());
+        let shell = Some(("Explorer.EXE".into(), HashSet::from([(10, 10)])));
+        assert_eq!(settle(&mut g, shell, &procs), (vec![], None));
+    }
+
     fn game(pids: &[u32]) -> Option<(String, HashSet<Key>)> {
         Some((
             "game.exe".into(),
@@ -271,7 +379,7 @@ mod tests {
             proc(60, "RustWTM.exe", 3.0),
         ];
         let mut g = GameMode::new(GameModeConfig::default());
-        let (d, change) = g.tick(game(&[10]), &procs);
+        let (d, change) = settle(&mut g, game(&[10]), &procs);
         assert_eq!(change, Some(GameChange::Started("game.exe".into())));
         let targets: HashSet<u32> = d.iter().map(|d| d.target().pid).collect();
         assert_eq!(targets, [20].into());
@@ -279,10 +387,10 @@ mod tests {
         assert_eq!((g.game(), g.calmed()), (Some("game.exe"), 1));
 
         // Steady state: nothing new.
-        let (d, change) = g.tick(game(&[10]), &procs);
+        let (d, change) = settle(&mut g, game(&[10]), &procs);
         assert!(d.is_empty() && change.is_none());
 
-        let (d, change) = g.tick(None, &procs);
+        let (d, change) = settle(&mut g, None, &procs);
         assert_eq!(change, Some(GameChange::Ended("game.exe".into())));
         assert!(matches!(&d[..], [Decision::Restore { target, .. }] if target.pid == 20));
         assert_eq!(g.calmed(), 0);
@@ -292,8 +400,8 @@ mod tests {
     fn processes_joining_the_game_are_handed_back_and_off_means_off() {
         let procs = [proc(10, "game.exe", 60.0), proc(20, "helper.exe", 8.0)];
         let mut g = GameMode::new(GameModeConfig::default());
-        g.tick(game(&[10]), &procs);
-        let (d, _) = g.tick(game(&[10, 20]), &procs);
+        settle(&mut g, game(&[10]), &procs);
+        let (d, _) = settle(&mut g, game(&[10, 20]), &procs);
         assert!(
             matches!(&d[..], [Decision::Restore { reason, .. }] if reason == "part of the game")
         );
@@ -302,7 +410,7 @@ mod tests {
             enabled: false,
             ..GameModeConfig::default()
         });
-        let (d, change) = off.tick(game(&[10]), &procs);
+        let (d, change) = settle(&mut off, game(&[10]), &procs);
         assert!(d.is_empty() && change.is_none() && off.game().is_none());
     }
 
@@ -319,13 +427,13 @@ mod tests {
             proc(40, "sync.exe", 8.0),
         ];
         let mut g = GameMode::new(GameModeConfig::default());
-        let (d, _) = g.tick(game(&[10]), &procs);
+        let (d, _) = settle(&mut g, game(&[10]), &procs);
         let targets: HashSet<u32> = d.iter().map(|d| d.target().pid).collect();
         assert_eq!(targets, [40].into());
 
         // A "game" in session 0 calms nothing.
         let mut g = GameMode::new(GameModeConfig::default());
-        let (d, _) = g.tick(game(&[30]), &procs);
+        let (d, _) = settle(&mut g, game(&[30]), &procs);
         assert!(d.is_empty());
     }
 
@@ -353,12 +461,12 @@ mod tests {
             proc(23, "busy.exe", 10.0),
         ];
         let mut g = GameMode::new(GameModeConfig::default());
-        let (d, _) = g.tick(game(&[10]), &procs);
+        let (d, _) = settle(&mut g, game(&[10]), &procs);
         let pids: HashSet<u32> = d.iter().map(|d| d.target().pid).collect();
         assert_eq!(pids, [23].into());
 
         let mut g2 = GameMode::new(GameModeConfig::default());
-        let (d2, _) = g2.tick(game(&[10]), &procs[..3]);
+        let (d2, _) = settle(&mut g2, game(&[10]), &procs[..3]);
         assert!(d2.is_empty());
     }
 
@@ -372,14 +480,14 @@ mod tests {
         g2.session_id = 2;
 
         let mut gm = GameMode::new(GameModeConfig::default());
-        let (d1, _) = gm.tick(game(&[10]), &[g1, helper.clone()]);
+        let (d1, _) = settle(&mut gm, game(&[10]), &[g1, helper.clone()]);
         assert!(
             d1.iter()
                 .any(|d| matches!(d, Decision::Apply { .. }) && d.target().pid == 20)
         );
 
         // Game moves to session 2: helper in session 1 must be restored.
-        let (d2, _) = gm.tick(game(&[30]), &[g2, helper]);
+        let (d2, _) = settle(&mut gm, game(&[30]), &[g2, helper]);
         assert!(
             d2.iter()
                 .any(|d| matches!(d, Decision::Restore { .. }) && d.target().pid == 20),
