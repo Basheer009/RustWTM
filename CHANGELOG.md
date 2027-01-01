@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.47.2] - 2027-01-01
+
+[Release scope and validation](docs/0.47.2-review.md)
+
 ### Fixed
 
 - **Game mode started for things that are not games**: File Explorer's process
