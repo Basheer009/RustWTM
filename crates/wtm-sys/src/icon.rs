@@ -1,11 +1,16 @@
-//! Small icons of executables, as RGBA pixels.
+//! Small icons of executables and Store apps, as RGBA pixels.
 
+use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC,
 };
-use windows::Win32::UI::Shell::ExtractIconExW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
+};
 use windows::core::PCWSTR;
 
 /// An icon image: `size` x `size` RGBA pixels, not premultiplied. Small
@@ -20,10 +25,16 @@ pub struct IconImage {
 /// 20 or 24 px at 125 or 150 % in a DPI-aware process); `None` when the file
 /// has no icon or cannot be read.
 pub fn small_icon(path: &str) -> Option<IconImage> {
+    small_icon_at(path, 0)
+}
+
+/// [`small_icon`] for the icon at `index` in the file, counted from 0; a
+/// negative index is an icon's resource number instead, as in a shortcut.
+pub fn small_icon_at(path: &str, index: i32) -> Option<IconImage> {
     let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let mut icon = HICON::default();
     // SAFETY: `wide` is NUL-terminated; one small icon is written to `icon`.
-    let count = unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), 0, None, Some(&mut icon), 1) };
+    let count = unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), index, None, Some(&mut icon), 1) };
     if count == 0 || icon.is_invalid() {
         return None;
     }
@@ -31,6 +42,38 @@ pub fn small_icon(path: &str) -> Option<IconImage> {
     // SAFETY: the icon was created for us by ExtractIconExW.
     unsafe {
         let _ = DestroyIcon(icon);
+    }
+    image
+}
+
+/// The small icon of a Store app by its Application User Model ID
+/// (`<package family>!<application>`), as Windows shows it in Start: the
+/// program an app starts is often only a helper without an icon. `None` when
+/// Windows does not list the app there. The first time takes up to some
+/// tenths of a second.
+pub fn store_icon(app_id: &str) -> Option<IconImage> {
+    // Anything less names the folder of all apps, which has an icon too.
+    let (family, application) = app_id.split_once('!')?;
+    if family.is_empty() || application.is_empty() {
+        return None;
+    }
+    let _com = crate::com::ComScope::enter();
+    let name: Vec<u16> = format!(r"shell:AppsFolder\{app_id}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let item: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()?;
+    // SAFETY: takes no pointers.
+    let px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    // Without ICONONLY the logo comes smaller, on an empty plate.
+    // SAFETY: `item` is a live interface; the bitmap is ours, deleted below.
+    let bitmap = unsafe { item.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) }.ok()?;
+    let image = read_bitmaps(bitmap, HBITMAP::default());
+    // SAFETY: the bitmap was created for us by GetImage.
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
     }
     image
 }
@@ -168,8 +211,19 @@ mod tests {
     }
 
     #[test]
+    fn unknown_store_apps_have_no_icon() {
+        for id in ["", "!", "RustWTM.Test_0123456789abc!App", "not an app"] {
+            assert!(store_icon(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
     fn missing_files_and_iconless_files_have_none() {
         assert!(small_icon(r"C:\definitely\missing.exe").is_none());
         assert!(small_icon(r"C:\Windows\System32\drivers\etc\hosts").is_none());
+        let library = r"C:\Windows\System32\shell32.dll";
+        assert!(small_icon_at(library, 3).is_some());
+        assert_ne!(small_icon_at(library, 3), small_icon(library));
+        assert!(small_icon_at(library, 1_000_000).is_none());
     }
 }

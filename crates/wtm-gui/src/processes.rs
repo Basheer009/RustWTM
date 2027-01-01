@@ -246,15 +246,51 @@ impl Col {
     }
 }
 
-/// A 16 px program icon (or the same space when there is none). Textures are
-/// kept in egui's memory per image path, so each icon is uploaded once.
+/// A 16 px program icon (or the same space when there is none), on a plate
+/// when it would blend into the list, as a white logo does in the light theme.
+/// Textures are kept in egui's memory per image path, so each icon is uploaded
+/// once.
 pub fn app_icon(ui: &mut Ui, icon: Option<(&str, &wtm_core::IconImage)>) {
     let Some((path, image)) = icon else {
-        ui.add_space(20.0);
+        ui.add_space(16.0 + ui.spacing().item_spacing.x);
         return;
     };
-    let texture = icon_texture(ui.ctx(), path, image);
-    ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(16.0, 16.0)));
+    let texture = egui::Image::new(&icon_texture(ui.ctx(), path, image));
+    let size = egui::Vec2::splat(16.0);
+    if !needs_plate(ui, path, image) {
+        ui.add(texture.fit_to_exact_size(size));
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let plate = Color32::from_gray(if ui.visuals().dark_mode { 225 } else { 70 });
+    ui.painter().rect_filled(rect, 3.0, plate);
+    texture.paint_at(ui, rect.shrink(2.0));
+}
+
+/// [`blends_in`] for the list's background, worked out once per icon and
+/// background.
+fn needs_plate(ui: &Ui, path: &str, image: &wtm_core::IconImage) -> bool {
+    let background = crate::theme::card_fill(ui);
+    let id = egui::Id::unique(("app-icon-plate", path, background));
+    ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
+        let plate = blends_in(image, background);
+        ui.data_mut(|d| d.insert_temp(id, plate));
+        plate
+    })
+}
+
+/// Whether hardly anything of `image` (under a twentieth of what is visible)
+/// stands out from `background`.
+fn blends_in(image: &wtm_core::IconImage, background: Color32) -> bool {
+    let (mut visible, mut clear) = (0, 0);
+    for &[r, g, b, alpha] in image.rgba.as_chunks::<4>().0 {
+        let alpha = u32::from(alpha);
+        visible += alpha;
+        if crate::theme::contrast_ratio(Color32::from_rgb(r, g, b), background) >= 1.5 {
+            clear += alpha;
+        }
+    }
+    clear * 20 < visible
 }
 
 /// The icon of the program at `path`, uploaded once.
@@ -3740,6 +3776,31 @@ mod tests {
         let unix = now - ago;
         let since = unix.duration_since(std::time::UNIX_EPOCH).unwrap();
         116_444_736_000_000_000 + (since.as_nanos() / 100) as i64
+    }
+
+    #[test]
+    fn only_icons_that_blend_in_get_a_plate() {
+        let (light, dark) = (Color32::WHITE, Color32::from_rgb(27, 31, 40));
+        // Ten rows: `mark` of them in one colour, the others in another.
+        let icon = |mark: usize, colour: [u8; 4], others: [u8; 4]| wtm_core::IconImage {
+            size: 10,
+            rgba: [colour.repeat(mark * 10), others.repeat((10 - mark) * 10)].concat(),
+        };
+        let none = [0; 4];
+        let white = icon(4, [255; 4], none);
+        assert!(blends_in(&white, light) && !blends_in(&white, dark));
+        let black = icon(4, [0, 0, 0, 255], none);
+        assert!(blends_in(&black, dark) && !blends_in(&black, light));
+        // Soft edges are as white as the rest.
+        assert!(blends_in(&icon(4, [255; 4], [255, 255, 255, 60]), light));
+        // A tenth in colour is enough to see it, and so is a colour alone.
+        let badge = icon(1, [200, 30, 30, 255], [255; 4]);
+        let blue = icon(10, [0, 90, 200, 255], none);
+        for background in [light, dark] {
+            assert!(!blends_in(&badge, background) && !blends_in(&blue, background));
+            // Nothing to see, nothing to put a plate behind.
+            assert!(!blends_in(&icon(0, none, none), background));
+        }
     }
 
     #[test]

@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   Page Up and Page Down, Home and End move the selection, as under Startup.
   App history loads the usage of the app you stop at. Services now highlights
   the selected row.
+- **App icons under Startup**: each entry shows its program's icon, a shortcut
+  its own, and a Store app the one it has in Start.
+- **Icons that blend into the list**, such as a white logo in the light theme,
+  get a small plate behind them.
 
 ## [0.47.2] - 2027-01-01
 

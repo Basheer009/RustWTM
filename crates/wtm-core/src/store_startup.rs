@@ -131,6 +131,7 @@ fn entry(family: &str, task: &str, state: u32) -> Option<StartupEntry> {
                 source: StartupSource::StoreApp,
                 enabled: is_on(state),
                 publisher: text(&declared.publisher),
+                app_id: declared.application.map(|id| format!("{family}!{id}")),
             })
         })
 }
@@ -153,6 +154,8 @@ struct Declared {
     name: String,
     /// Relative to the package's program folder; apps made of web pages have none.
     program: Option<String>,
+    /// The id of the application the task belongs to.
+    application: Option<String>,
     app: String,
     publisher: String,
 }
@@ -161,6 +164,7 @@ struct Declared {
 /// Windows ignores the letter case of task ids.
 fn parse(manifest: &str, task: &str) -> Option<Declared> {
     let (mut app, mut publisher) = (None, None);
+    let mut application = None;
     // The program of the enclosing application and extension.
     let (mut app_program, mut extension_program) = (None, None);
     let mut rest = manifest;
@@ -174,6 +178,7 @@ fn parse(manifest: &str, task: &str) -> Option<Declared> {
             "DisplayName" => _ = app.get_or_insert_with(content),
             "PublisherDisplayName" => _ = publisher.get_or_insert_with(content),
             "Application" => {
+                application = attribute(tag, "Id");
                 app_program = attribute(tag, "Executable");
                 extension_program = None;
             }
@@ -186,6 +191,7 @@ fn parse(manifest: &str, task: &str) -> Option<Declared> {
                     program: extension_program
                         .or(app_program)
                         .map(|p| p.replace('/', r"\")),
+                    application,
                     app: app.unwrap_or_default(),
                     publisher: publisher.unwrap_or_default(),
                 });
@@ -313,6 +319,7 @@ mod tests {
         let one = parse(MANIFEST, "OneTask").unwrap();
         assert_eq!(one.name, "ms-resource:TaskName");
         assert_eq!(one.program.as_deref(), Some(r"One\one.exe"));
+        assert_eq!(one.application.as_deref(), Some("One"));
         assert_eq!(one.app, "Example & Sons");
         assert_eq!(one.publisher, "Example Software Ltd.");
 
@@ -323,6 +330,7 @@ mod tests {
         // The program of the application before it is not taken over.
         let web = parse(MANIFEST, "Web").unwrap();
         assert_eq!((web.name.as_str(), web.program), ("", None));
+        assert_eq!(web.application.as_deref(), Some("Two"));
     }
 
     #[test]
@@ -393,6 +401,7 @@ mod tests {
                 source: StartupSource::StoreApp,
                 enabled: true,
                 publisher: None,
+                app_id: None,
             };
             (package.to_owned(), task.to_owned(), entry)
         })

@@ -436,7 +436,8 @@ pub struct Data {
     pub command_lines: CommandLines,
     /// Image path per process instance (empty when not readable).
     pub image_paths: CommandLines,
-    /// Small icon per image path; `None` when the file has none.
+    /// Small icon per image path, or per Store app as [`startup_icon_key`]
+    /// names it; `None` when the file has none.
     pub icons: std::collections::HashMap<String, Option<Arc<wtm_core::IconImage>>>,
     pub descriptions: std::collections::HashMap<String, Option<String>>,
     /// The company in each image's version resource (Task Manager's
@@ -822,6 +823,7 @@ impl Backend {
         let mut worker = Worker {
             local_hardware: None,
             startup_impact_at: None,
+            startup_icons: None,
             firewall_at: None,
             threads: Default::default(),
             data: data.clone(),
@@ -920,6 +922,8 @@ struct Worker {
     local_hardware: Option<wtm_core::hardware::LocalHardware>,
     /// When startup impact was last read.
     startup_impact_at: Option<Instant>,
+    /// Loads the icons of the startup entries, one run at a time.
+    startup_icons: Option<std::thread::JoinHandle<()>>,
     /// When the firewall rules RustWTM made were last read.
     firewall_at: Option<Instant>,
     /// Reads the threads panel's process while it is shown.
@@ -1059,6 +1063,45 @@ fn changes_processes(cmd: &UiCommand) -> bool {
 }
 
 impl Worker {
+    /// Loads the startup entries' missing icons on a thread of its own: the
+    /// shell can take some tenths of a second for a Store app's, and this one
+    /// also carries out commands.
+    fn load_startup_icons(&mut self) {
+        if self
+            .startup_icons
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
+        {
+            return;
+        }
+        let missing: Vec<(String, StartupEntry)> = {
+            let data = self.data();
+            let entries = data.startup.iter().flatten().take(128);
+            entries
+                .filter_map(|e| Some((startup_icon_key(e)?, e)))
+                .filter(|(key, _)| !data.icons.contains_key(key))
+                .map(|(key, e)| (key, e.clone()))
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let (data, ctx) = (self.data.clone(), self.ctx.clone());
+        self.startup_icons = std::thread::Builder::new()
+            .name("startup-icons".into())
+            .spawn(move || {
+                for (key, entry) in missing {
+                    if let Some(icon) = startup_icon(&entry, wtm_core::store_icon) {
+                        let mut data = data.lock().unwrap_or_else(PoisonError::into_inner);
+                        data.icons.insert(key, icon.map(Arc::new));
+                        drop(data);
+                        ctx.request_repaint();
+                    }
+                }
+            })
+            .ok();
+    }
+
     fn data(&self) -> MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2532,6 +2575,8 @@ impl Worker {
                 if let Some(impact) = impact {
                     data.startup_impact = Some(impact.map(|l| l.into_iter().collect()));
                 }
+                drop(data);
+                self.load_startup_icons();
             }
             Panel::DiskActivity => {
                 let result = match self.client.as_mut() {
@@ -3348,6 +3393,48 @@ fn own_programs(data: &Data) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// Under which key [`Data::icons`] holds a startup entry's icon: its Store
+/// app's id, its program's path or its file in the Startup folder. `None` for
+/// a command that names no program.
+pub fn startup_icon_key(e: &StartupEntry) -> Option<String> {
+    if e.source == wtm_core::startup::StartupSource::Folder {
+        return Some(e.command.clone());
+    }
+    e.app_id
+        .clone()
+        .or_else(|| wtm_core::startup::executable(&e.command, |v| std::env::var(v).ok()))
+}
+
+/// The icon of a startup entry. Outer `None`: not to be had now, ask again
+/// later, since the shell can fail for a moment; an executable's answer stays.
+fn startup_icon(
+    e: &StartupEntry,
+    store: impl FnOnce(&str) -> Option<wtm_core::IconImage>,
+) -> Option<Option<wtm_core::IconImage>> {
+    let local = wtm_sys::volumes::stays_on_fixed_drives;
+    let var = |v: &str| std::env::var(v).ok();
+    let of_program = |command: &str| {
+        wtm_core::startup::executable(command, var)
+            .filter(|path| local(path))
+            .and_then(|path| wtm_core::small_icon(&path))
+    };
+    let of_command = || {
+        if !e.command.to_lowercase().ends_with(".lnk") {
+            return of_program(&e.command);
+        }
+        let link = wtm_sys::shell::read_shortcut(&e.command)?;
+        link.icon
+            .and_then(|(file, index)| Some((wtm_core::startup::expand(&file, var)?, index)))
+            .filter(|(file, _)| local(file))
+            .and_then(|(file, index)| wtm_core::small_icon_at(&file, index))
+            .or_else(|| of_program(&link.target?))
+    };
+    match &e.app_id {
+        Some(id) => store(id).or_else(of_command).map(Some),
+        None => Some(of_command()),
+    }
+}
+
 /// Extracts the icons of image paths seen for the first time. Runs without
 /// holding the data lock: icon extraction touches the disk.
 fn refresh_icons(data: &Mutex<Data>) {
@@ -3780,6 +3867,7 @@ mod tests {
         Worker {
             local_hardware: None,
             startup_impact_at: None,
+            startup_icons: None,
             firewall_at: None,
             threads: Default::default(),
             data: Arc::new(Mutex::new(Data::default())),
@@ -6039,6 +6127,7 @@ mod tests {
                 source: wtm_core::startup::StartupSource::Run,
                 enabled: true,
                 publisher: None,
+                app_id: None,
             },
             enabled: false,
         });
@@ -6357,6 +6446,49 @@ mod tests {
         // While this window's own account is unknown, nothing remote is read.
         data.facts.remove(&(std::process::id(), 1));
         assert!(own_programs(&data).is_empty());
+    }
+
+    #[test]
+    fn startup_icons_come_from_the_shell_or_the_program() {
+        let notepad = std::env::var("SystemRoot").unwrap() + r"\System32\notepad.exe";
+        let entry = |command: &str, app_id: Option<&str>| StartupEntry {
+            name: "Example".into(),
+            command: command.into(),
+            scope: wtm_core::startup::StartupScope::CurrentUser,
+            source: wtm_core::startup::StartupSource::Run,
+            enabled: true,
+            publisher: None,
+            app_id: app_id.map(Into::into),
+        };
+        let of_app = || wtm_core::IconImage {
+            size: 1,
+            rgba: vec![1, 2, 3, 4],
+        };
+        let program = entry(&notepad, None);
+        assert_eq!(startup_icon_key(&program), Some(notepad.clone()));
+        let icon = startup_icon(&program, |_| panic!("not a Store app"));
+        assert_ne!(icon.expect("an answer").expect("an icon"), of_app());
+
+        let app = entry(&notepad, Some("Example_1!App"));
+        assert_eq!(startup_icon_key(&app).as_deref(), Some("Example_1!App"));
+        let asked = |id: &str| (id == "Example_1!App").then(of_app);
+        assert_eq!(startup_icon(&app, asked), Some(Some(of_app())));
+        // Without one from the shell, the program's; without any, ask again.
+        assert!(startup_icon(&app, |_| None).flatten().is_some());
+        let helper = entry(r"C:\definitely\missing.exe", Some("Example_1!App"));
+        assert_eq!(startup_icon(&helper, |_| None), None);
+
+        // A missing program has none, for good, and a script no key.
+        assert_eq!(
+            startup_icon(&entry(r"C:\definitely\missing.exe", None), |_| None),
+            Some(None)
+        );
+        assert_eq!(startup_icon_key(&entry("script.cmd", None)), None);
+        // A file in the Startup folder is known by itself, shortcuts too.
+        let mut file = entry(r"C:\Startup\app.lnk", None);
+        file.source = wtm_core::startup::StartupSource::Folder;
+        assert_eq!(startup_icon_key(&file), Some(file.command.clone()));
+        assert_eq!(startup_icon(&file, |_| None), Some(None));
     }
 
     #[test]

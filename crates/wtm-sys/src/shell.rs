@@ -80,6 +80,56 @@ fn launch_with(file: &str, parameters: &str, elevated: bool, show: SHOW_WINDOW_C
     Ok(())
 }
 
+/// What a shortcut (`.lnk`) says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    /// The program or file it leads to; `None` when that is not a path.
+    pub target: Option<String>,
+    /// The file its icon is in and which one, when it names its own (see
+    /// [`crate::icon::small_icon_at`]). `%VARIABLES%` stay as written.
+    pub icon: Option<(String, i32)>,
+}
+
+/// Reads the shortcut at `path`. What it names is not opened or looked for,
+/// so a missing file or another computer costs no time. `None` for anything
+/// but a readable shortcut.
+pub fn read_shortcut(path: &str) -> Option<Shortcut> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
+    use windows::core::Interface;
+
+    let _com = crate::com::ComScope::enter();
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let (mut target, mut icon, mut index) = ([0u16; 1024], [0u16; 1024], 0);
+    // SAFETY: `wide` ends in NUL, the buffers are writable for their length,
+    // and all outlive the calls. The unused find data may be null. A buffer
+    // whose call fails is emptied below.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+        if link
+            .GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .is_err()
+        {
+            target[0] = 0;
+        }
+        if link.GetIconLocation(&mut icon, &mut index).is_err() {
+            icon[0] = 0;
+        }
+    }
+    let text = |buffer: &[u16]| {
+        let end = buffer.iter().position(|&c| c == 0)?;
+        (end > 0).then(|| crate::utf16_lossy(&buffer[..end]))
+    };
+    Some(Shortcut {
+        target: text(&target),
+        icon: text(&icon).map(|file| (file, index)),
+    })
+}
+
 /// Opens `file` with `parameters` through the desktop's own Explorer, the
 /// way the Run dialog does, so it runs with the signed-in user's standard
 /// rights even when this process runs as administrator. Fails when no
@@ -190,6 +240,46 @@ mod tests {
         let started = std::time::Instant::now();
         desktop_shell_execute(&cmd.to_string_lossy(), "/d /c exit 0", SW_HIDE).unwrap();
         assert!(started.elapsed() < DESKTOP_TIMEOUT);
+    }
+
+    #[test]
+    fn a_shortcut_tells_its_target_and_icon_without_opening_them() {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+        let _com = crate::com::ComScope::enter();
+        let file = std::env::temp_dir().join(format!("wtm-link-{}.lnk", std::process::id()));
+        let path = file.display().to_string();
+        // Nothing needs to be there.
+        let target = r"C:\definitely missing\App.exe";
+        let saved = |icon: Option<(&str, i32)>| {
+            // SAFETY: the strings outlive the calls.
+            unsafe {
+                let link: IShellLinkW =
+                    CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                link.SetPath(&HSTRING::from(target)).unwrap();
+                if let Some((file, index)) = icon {
+                    link.SetIconLocation(&HSTRING::from(file), index).unwrap();
+                }
+                let link: IPersistFile = link.cast().unwrap();
+                link.Save(&HSTRING::from(path.as_str()), true).unwrap();
+            }
+            let read = read_shortcut(&path);
+            std::fs::remove_file(&file).unwrap();
+            read.expect("a shortcut")
+        };
+        let plain = saved(None);
+        assert_eq!(plain.target.as_deref(), Some(target));
+        assert_eq!(plain.icon, None);
+        let own = saved(Some((r"C:\definitely missing\app.ico", 2)));
+        assert_eq!(own.target.as_deref(), Some(target));
+        assert_eq!(own.icon, Some((r"C:\definitely missing\app.ico".into(), 2)));
+        let system = r"%SystemRoot%\System32\shell32.dll";
+        let read = saved(Some((system, -4)));
+        assert_eq!(read.icon, Some((system.into(), -4)), "as written");
+
+        assert_eq!(read_shortcut(&path), None, "a missing shortcut");
+        assert_eq!(read_shortcut(r"C:\Windows\System32\notepad.exe"), None);
     }
 
     #[test]

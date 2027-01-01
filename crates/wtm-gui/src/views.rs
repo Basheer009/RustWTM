@@ -1412,6 +1412,16 @@ fn startup_usage(
     Some(path.and_then(|p| measured.get(&p).copied()))
 }
 
+/// A startup entry's icon and the key it is kept under, once loaded.
+fn startup_icon<'a>(
+    data: &'a Data,
+    e: &wtm_core::startup::StartupEntry,
+) -> Option<(&'a str, &'a wtm_core::IconImage)> {
+    let key = crate::backend::startup_icon_key(e)?;
+    let (key, icon) = data.icons.get_key_value(&key)?;
+    Some((key, icon.as_deref()?))
+}
+
 /// A startup entry's publisher, empty while unknown: a Store app's package
 /// names it, for others it is read from the program.
 fn startup_publisher<'a>(data: &'a Data, e: &'a wtm_core::startup::StartupEntry) -> &'a str {
@@ -1658,6 +1668,7 @@ pub fn startup(
                     let key = startup_key(e);
                     row.col(|ui| {
                         crate::theme::table_cell(ui, |ui| {
+                            crate::processes::app_icon(ui, startup_icon(data, e));
                             marks.name(ui, &key, &e.name);
                         })
                     });
