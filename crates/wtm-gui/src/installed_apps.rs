@@ -198,6 +198,25 @@ impl View {
                         .contains(&query)
             })
             .collect();
+        let mut sort =
+            crate::sort::Sort::load(ui, "installed_apps", crate::sort::Sort::new(0, false));
+        sort.apply(&mut rows, |a, b, col| match col {
+            1 => crate::sort::text(&a.publisher, &b.publisher),
+            2 => crate::sort::text(&a.version, &b.version),
+            3 => a.estimated_bytes.cmp(&b.estimated_bytes),
+            4 => scope_label(a.id.scope).cmp(scope_label(b.id.scope)),
+            _ => crate::sort::text(&a.name, &b.name),
+        });
+        // Before the card, which shows the selected app.
+        let scroll_to = crate::processes::list_step(ui).and_then(|step| {
+            let current = rows
+                .iter()
+                .position(|app| self.selected.as_ref() == Some(&app.id));
+            step.target(current, rows.len())
+        });
+        if let Some(row) = scroll_to {
+            self.selected = Some(rows[row].id.clone());
+        }
         let total_bytes: u64 = rows.iter().filter_map(|a| a.estimated_bytes).sum();
         let max_bytes = rows
             .iter()
@@ -296,22 +315,17 @@ impl View {
             );
             return settings;
         }
-        let mut sort =
-            crate::sort::Sort::load(ui, "installed_apps", crate::sort::Sort::new(0, false));
         // Cell text belongs to the row action; selectable labels consume clicks.
         ui.style_mut().interaction.selectable_labels = false;
-        sort.apply(&mut rows, |a, b, col| match col {
-            1 => crate::sort::text(&a.publisher, &b.publisher),
-            2 => crate::sort::text(&a.version, &b.version),
-            3 => a.estimated_bytes.cmp(&b.estimated_bytes),
-            4 => scope_label(a.id.scope).cmp(scope_label(b.id.scope)),
-            _ => crate::sort::text(&a.name, &b.name),
-        });
         let row_height = ui.spacing().interact_size.y;
         let table_w = ui.available_width().max(850.0);
         crate::theme::table_panel(ui, "installed_apps", table_w, |ui| {
             let table_height = (ui.ctx().content_rect().height() * 0.52).clamp(160.0, 600.0);
-            crate::theme::table(ui)
+            let mut table = crate::theme::table(ui);
+            if let Some(row) = scroll_to {
+                table = table.scroll_to_row(row, None);
+            }
+            table
                 .max_scroll_height(table_height)
                 .min_scrolled_height(0.0)
                 .sense(egui::Sense::click())
@@ -529,6 +543,66 @@ mod tests {
         h.state_mut().scope = 1;
         h.run_steps(2);
         assert!(h.query_by_label("No matching applications").is_some());
+    }
+    #[test]
+    fn arrow_keys_move_the_selection_but_not_behind_the_dialog() {
+        use egui::Key;
+        let mut view = fixture();
+        let Some(Ok(report)) = &mut view.report else {
+            unreachable!()
+        };
+        let first = report.apps[0].clone();
+        report.apps = (0..40)
+            .map(|i| InstalledApp {
+                id: AppId {
+                    key: format!("app-{i:02}"),
+                    ..first.id.clone()
+                },
+                name: format!("App {i:02}"),
+                ..first.clone()
+            })
+            .collect();
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1000.0, 800.0])
+            .build_ui_state(
+                |ui, v: &mut View| {
+                    v.show(ui);
+                    v.dialog(ui.ctx());
+                },
+                view,
+            );
+        h.run_steps(2);
+        let selected = |h: &Harness<'_, View>| h.state().selected.as_ref().unwrap().key.clone();
+        for (key, id) in [
+            (Key::ArrowDown, "app-00"),
+            (Key::ArrowUp, "app-00"),
+            (Key::PageDown, "app-10"),
+            (Key::ArrowDown, "app-11"),
+            (Key::End, "app-39"),
+            (Key::ArrowDown, "app-39"),
+        ] {
+            h.key_press(key);
+            h.run_steps(3);
+            assert_eq!(selected(&h), id, "{key:?}");
+        }
+        // The table scrolled along: once in the card, once in its row.
+        assert_eq!(h.query_all_by_label("App 39").count(), 2);
+        assert_eq!(h.query_all_by_label("App 00").count(), 0);
+
+        // The dialog keeps the app it asks about, and the keys.
+        h.get_by_label("Uninstall…").click();
+        h.run_steps(3);
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(selected(&h), "app-39");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(selected(&h), "app-00");
+        // Moving never uninstalls.
+        assert!(h.state().requested.is_none());
     }
     #[test]
     fn background_outcomes_keep_failure_and_handoff_distinct() {
